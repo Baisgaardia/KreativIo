@@ -18,6 +18,7 @@ export type EconomicMetricKey =
   | 'cpi'
   | 'core'
   | 'debt'
+  | 'deficit'
   | 'cb';
 
 export interface ChartReferenceLine {
@@ -176,18 +177,34 @@ const CHART_SPECS: Record<EconomicMetricKey, TopicChartSpec> = {
     ],
     missingDataLabelDa: 'Ingen OECD-data for offentlig gæld (2025)',
   },
+  deficit: {
+    key: 'deficit',
+    titleDa: 'Offentlig budgetsaldo',
+    shortTitleDa: 'Offentlig saldo',
+    subtitleDa: '% af BNP (EU-krav: underskud højst −3 %)',
+    unitSuffix: ' %',
+    color: '#E879F9',
+    decimals: 2,
+    signed: true,
+    referenceLines: [
+      { y: 0, label: '0 % (balance)', color: '#475569' },
+      { y: -3, label: '−3 % (EU-krav)', color: '#F43F5E' },
+    ],
+    missingDataLabelDa: 'Ingen gyldige OECD-data for offentlig saldo (2025)',
+  },
   cb: {
     key: 'cb',
     titleDa: 'Betalingsbalance',
     shortTitleDa: 'Betalingsbalance',
-    subtitleDa: 'Løbende poster i % af BNP',
+    subtitleDa: 'Løbende poster i % af BNP (Six-Pack: −4 % / +6 %)',
     unitSuffix: ' %',
     color: '#2DD4BF',
     decimals: 2,
     signed: true,
     referenceLines: [
-      { y: 6, label: '6 % (stort overskud)', color: '#10B981' },
+      { y: 6, label: '+6 % (stort overskud)', color: '#10B981' },
       { y: 0, label: '0 % (balance)', color: '#475569' },
+      { y: -4, label: '−4 % (stort underskud)', color: '#F43F5E' },
     ],
   },
 };
@@ -219,12 +236,12 @@ export const CURRICULUM_TOPICS: CurriculumTopicConfig[] = [
     periodLabel: '2016–2025',
     yearMin: 2016,
     yearMax: 2025,
-    taglineDa: 'Vækst, ledighed, inflation, gæld og betalingsbalance (2025)',
+    taglineDa: 'Vækst, ledighed, inflation, gæld, offentlig saldo og betalingsbalance (2025)',
     descriptionDa:
-      'Find ALLE makroøkonomiske ubalancer i landets 2025-nøgletal ud fra separate grafer for 2016–2025, inden Street View låses op.',
+      'Find ALLE makroøkonomiske ubalancer i landets 2025-nøgletal ud fra syv separate grafer for 2016–2025, inden Street View låses op.',
     step1TitleDa: 'Find alle ubalancer (2025)',
     step1DescDa:
-      'Aflæs de seks separate grafer og markér alle ubalancer for 2025 (+1.500 pt) for at åbne Street View.',
+      'Aflæs de syv separate grafer og markér alle ubalancer for 2025 (+1.500 pt) for at åbne Street View.',
     mode: 'multi',
     charts: [
       CHART_SPECS.gdp,
@@ -232,6 +249,7 @@ export const CURRICULUM_TOPICS: CurriculumTopicConfig[] = [
       CHART_SPECS.cpi,
       CHART_SPECS.core,
       CHART_SPECS.debt,
+      CHART_SPECS.deficit,
       CHART_SPECS.cb,
     ],
     defaultCompareKey: 'gdp',

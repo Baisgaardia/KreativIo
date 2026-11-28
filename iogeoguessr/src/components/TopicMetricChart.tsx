@@ -131,8 +131,11 @@ export function TopicMetricChart({
     } else if (spec.key === 'debt') {
       minVal = Math.min(minVal, 40);
       maxVal = Math.max(maxVal, 105);
+    } else if (spec.key === 'deficit') {
+      minVal = Math.min(minVal, -3.5);
+      maxVal = Math.max(maxVal, 1);
     } else if (spec.key === 'cb') {
-      minVal = Math.min(minVal, -2);
+      minVal = Math.min(minVal, -4.5);
       maxVal = Math.max(maxVal, 6.5);
     }
 

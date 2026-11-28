@@ -1292,29 +1292,32 @@ export default function App() {
 
       {/* Spilskærm */}
       {isPlayingView && currentLocation && (
-        <main className="h-full w-full pt-[56px]">
+        <main className="relative h-full w-full pt-[56px]">
+          {/* Street View indlæses i baggrunden under Trin 1, så den er klar på 0 sek. når analysen er løst */}
+          <StreetViewStage
+            location={currentLocation}
+            isLocked={!isStreetViewUnlocked || hasSubmittedCurrentRoomRound}
+            reloadKey={streetViewReloadKey}
+            onReload={() => setStreetViewReloadKey((k) => k + 1)}
+          />
+
           {!isStreetViewUnlocked && !hasSubmittedCurrentRoomRound ? (
-            /* TRIN 1: Fuldskærms IØ-analyse (grafer + tjekliste / valg) før Street View åbnes */
-            <FullScreenAnalysisStage
-              key={`${currentLocation.id}-${activeRoundIndex}-${activeTopicId}`}
-              topicId={activeTopicId}
-              summary={currentSummary}
-              challenge={currentChallenge}
-              isLoading={isLoadingData}
-              error={dataError}
-              timerSeconds={effectiveConfiguredTimer}
-              onUnlocked={handleAnalysisUnlocked}
-            />
+            /* TRIN 1: Fuldskærms IØ-analyse (dækker helt oven på Street View indtil løst) */
+            <div className="fixed inset-x-0 bottom-0 top-[56px] z-30 bg-[#090D16]">
+              <FullScreenAnalysisStage
+                key={`${currentLocation.id}-${activeRoundIndex}-${activeTopicId}`}
+                topicId={activeTopicId}
+                summary={currentSummary}
+                challenge={currentChallenge}
+                isLoading={isLoadingData}
+                error={dataError}
+                timerSeconds={effectiveConfiguredTimer}
+                onUnlocked={handleAnalysisUnlocked}
+              />
+            </div>
           ) : (
             /* TRIN 2: Ren fuldskærms Street View + dansk gætte-kort (+ valgfri Vis nøgletal skuffe) */
             <>
-              <StreetViewStage
-                location={currentLocation}
-                isLocked={hasSubmittedCurrentRoomRound}
-                reloadKey={streetViewReloadKey}
-                onReload={() => setStreetViewReloadKey((k) => k + 1)}
-              />
-
               {!hasSubmittedCurrentRoomRound && (
                 <EconomyPanel
                   topicId={activeTopicId}

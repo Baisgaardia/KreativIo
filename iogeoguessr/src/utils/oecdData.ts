@@ -26,6 +26,7 @@ export interface ChartDataPoint {
   cpi: number | null;
   core: number | null;
   debt: number | null;
+  deficit: number | null;
   cb: number | null;
 }
 
@@ -54,6 +55,7 @@ export interface Metrics2025 {
   cpi: number | null;
   core: number | null;
   debt: number | null;
+  deficit: number | null;
   cb: number | null;
 }
 
@@ -227,7 +229,15 @@ export function analyzeCountryData(
   const cpiMap = raw.dataMap?.CPI_YTYPCT ?? {};
   const coreMap = raw.dataMap?.PCORE_YTYPCT ?? {};
   const debtMap = raw.dataMap?.GGFLMQ ?? {};
+  const deficitMap = raw.dataMap?.NLGXQ ?? {};
   const cbMap = raw.dataMap?.CBGDPR ?? {};
+
+  // Filtrerer åbenlyse enhedsfejl i rådata fra (f.eks. Mexico hvor NLGXQ er angivet i mia. pesos frem for % af BNP)
+  const toValidPercentOfGdp = (value: unknown): number | null => {
+    const num = toFiniteNumber(value);
+    if (num === null || Math.abs(num) > 50) return null;
+    return num;
+  };
 
   let missingYearsCount = 0;
   const series: ChartDataPoint[] = [];
@@ -242,6 +252,7 @@ export function analyzeCountryData(
     const cpi = toFiniteNumber(cpiMap[key]);
     const core = toFiniteNumber(coreMap[key]);
     const debt = toFiniteNumber(debtMap[key]);
+    const deficit = toValidPercentOfGdp(deficitMap[key]);
     const cb = toFiniteNumber(cbMap[key]);
 
     if (
@@ -253,13 +264,14 @@ export function analyzeCountryData(
       cpi === null &&
       core === null &&
       debt === null &&
+      deficit === null &&
       cb === null
     ) {
       missingYearsCount += 1;
       continue;
     }
 
-    series.push({ year, pdty, ulcdr, cpidr, gdp, unr, cpi, core, debt, cb });
+    series.push({ year, pdty, ulcdr, cpidr, gdp, unr, cpi, core, debt, deficit, cb });
   }
 
   const metrics2025: Metrics2025 = {
@@ -271,6 +283,7 @@ export function analyzeCountryData(
     cpi: getExactYearValue(cpiMap, 2025),
     core: getExactYearValue(coreMap, 2025),
     debt: getExactYearValue(debtMap, 2025),
+    deficit: toValidPercentOfGdp(deficitMap['2025']),
     cb: getExactYearValue(cbMap, 2025),
   };
 
@@ -370,13 +383,20 @@ export function buildFactualEconomicSummary(
       m.debt !== null
         ? `offentlig bruttogæld på ${formatDaNumber(m.debt, 1)} % af BNP`
         : 'ingen registreret OECD-opgørelse for offentlig gæld i 2025';
+    const deficitText =
+      m.deficit !== null
+        ? `offentlig budgetsaldo på ${formatSignedDaNumber(m.deficit, 2)} % af BNP`
+        : null;
     const cbText =
       m.cb !== null
         ? `betalingsbalance på ${formatSignedDaNumber(m.cb, 2)} % af BNP`
         : null;
-    parts.push(
-      `Samtidig viser 2025-tallene ${debtText}${cbText ? ` og en ${cbText}` : ''}.`
-    );
+    const tailParts = [debtText, deficitText, cbText].filter(Boolean) as string[];
+    const formattedTail =
+      tailParts.length > 1
+        ? `${tailParts.slice(0, -1).join(', ')} og ${tailParts[tailParts.length - 1]}`
+        : tailParts[0];
+    parts.push(`Samtidig viser 2025-tallene ${formattedTail}.`);
     return parts.join(' ');
   }
 
@@ -501,6 +521,12 @@ export function buildTopicReflectionQuestion(
   if (topicId === 'imbalances') {
     if (m.debt !== null && m.debt > 100) {
       return `Hvordan begrænser den meget høje offentlige gæld (${formatDaNumber(m.debt, 1)} % af BNP) i ${countryNameDa} mulighederne for at føre ekspansiv finanspolitik, hvis væksten bremser op?`;
+    }
+    if (m.deficit !== null && m.deficit < -3) {
+      return `${countryNameDa} har et offentligt underskud på ${formatSignedDaNumber(m.deficit, 2)} % af BNP i 2025 (større end EU's 3 %-grænse). Hvilke finanspolitiske dilemmaer skaber det i forhold til vækst og beskæftigelse?`;
+    }
+    if (m.cb !== null && m.cb < -4) {
+      return `${countryNameDa} har et stort betalingsbalanceunderskud (${formatSignedDaNumber(m.cb, 2)} % af BNP, under Six-Pack-grænsen på −4 %). Hvordan kan landet styrke sin konkurrenceevne og eksport?`;
     }
     if (m.unr !== null && m.unr < 4 && m.cpi !== null && m.cpi > 2) {
       return `${countryNameDa} kombinerer lav arbejdsløshed (${formatDaNumber(m.unr, 2)} %) med inflation over 2 %. Hvilke målkonflikter opstår i den økonomiske politik?`;

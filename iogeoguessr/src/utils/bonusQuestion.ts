@@ -152,6 +152,7 @@ interface Displayed2025Values {
   cpi: number | null;
   core: number | null;
   debt: number | null;
+  deficit: number | null;
   cb: number | null;
   cpidr: number | null;
   ulcdr: number | null;
@@ -171,10 +172,22 @@ const IMBALANCES_RULES: RuleDefinition[] = [
     check: (v) => v.debt !== null && v.debt > 100,
   },
   {
+    id: 'PUBLIC_DEFICIT',
+    title: 'Stort offentligt underskud (< −3 % af BNP)',
+    description: 'Den offentlige budgetsaldo viser et underskud større end EU-grænsen på 3 % af BNP i 2025.',
+    check: (v) => v.deficit !== null && v.deficit < -3,
+  },
+  {
     id: 'HIGH_INFLATION',
     title: 'Høj samlet inflation (> 4 %)',
     description: 'Samlet forbrugerprisstigning ligger over 4 % i 2025.',
     check: (v) => v.cpi !== null && v.cpi > 4,
+  },
+  {
+    id: 'LOW_INFLATION',
+    title: 'Meget lav inflation / deflationsrisiko (< 1 %)',
+    description: 'Samlet forbrugerprisstigning ligger under 1 % i 2025.',
+    check: (v) => v.cpi !== null && v.cpi < 1,
   },
   {
     id: 'CORE_ABOVE_CPI',
@@ -211,6 +224,12 @@ const IMBALANCES_RULES: RuleDefinition[] = [
     title: 'Stort betalingsbalanceoverskud (> 6 % af BNP)',
     description: 'Overskuddet på betalingsbalancen overstiger 6 % af BNP i 2025.',
     check: (v) => v.cb !== null && v.cb > 6,
+  },
+  {
+    id: 'CA_DEFICIT',
+    title: 'Stort betalingsbalanceunderskud (< −4 % af BNP)',
+    description: 'Underskuddet på betalingsbalancen overstiger Six-Pack-grænsen på −4 % af BNP i 2025.',
+    check: (v) => v.cb !== null && v.cb < -4,
   },
 ];
 
@@ -299,6 +318,7 @@ function extractDisplayed2025(summary: CountryEconomicSummary): Displayed2025Val
     cpi: getDisplayedMetric2025(summary, 'cpi'),
     core: getDisplayedMetric2025(summary, 'core'),
     debt: getDisplayedMetric2025(summary, 'debt'),
+    deficit: getDisplayedMetric2025(summary, 'deficit'),
     cb: getDisplayedMetric2025(summary, 'cb'),
     cpidr: getDisplayedMetric2025(summary, 'cpidr'),
     ulcdr: getDisplayedMetric2025(summary, 'ulcdr'),
@@ -459,12 +479,12 @@ export function buildEconomicChallenge(
       mode: 'multi',
       prompt: 'Find ALLE makroøkonomiske ubalancer i 2025',
       subtitleDa:
-        'Aflæs de præcise 2025-tal på de seks grafer og sæt kryds ved alle forhold, der gælder.',
+        'Aflæs de præcise 2025-tal på de syv grafer og sæt kryds ved alle forhold, der gælder.',
       options,
       correctOptionIds,
       hintDa:
-        'Brug de stiplede tærskellinjer på hver graf samt de nøjagtige 2025-tal i øverste højre hjørne. Bemærk skellet mellem offentlig gæld på 60–100 % og over 100 % af BNP.',
-      explanationDa: `2025-nøgletal: BNP-vækst ${formatSignedDaNumber(vals.gdp, 2)} %, arbejdsløshed ${formatDaNumber(vals.unr, 2)} %, samlet inflation ${formatDaNumber(vals.cpi, 2)} %, kerneinflation ${formatDaNumber(vals.core, 2)} %, gæld ${vals.debt !== null ? `${formatDaNumber(vals.debt, 1)} %` : 'mangler OECD-data'}, betalingsbalance ${formatSignedDaNumber(vals.cb, 2)} %.`,
+        'Brug de stiplede tærskellinjer på hver graf samt de nøjagtige 2025-tal i øverste højre hjørne. Husk offentlig gæld (60–100 % vs. > 100 %), offentligt underskud (< −3 %), inflation (< 1 % eller > 4 %) og betalingsbalance (< −4 % eller > +6 %).',
+      explanationDa: `2025-nøgletal: BNP-vækst ${formatSignedDaNumber(vals.gdp, 2)} %, arbejdsløshed ${formatDaNumber(vals.unr, 2)} %, samlet inflation ${formatDaNumber(vals.cpi, 2)} %, kerneinflation ${formatDaNumber(vals.core, 2)} %, gæld ${vals.debt !== null ? `${formatDaNumber(vals.debt, 1)} %` : 'mangler data'}, offentlig saldo ${vals.deficit !== null ? `${formatSignedDaNumber(vals.deficit, 2)} %` : 'mangler data'}, betalingsbalance ${formatSignedDaNumber(vals.cb, 2)} %.`,
     };
   }
 
