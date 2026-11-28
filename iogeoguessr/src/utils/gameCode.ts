@@ -1,12 +1,18 @@
 /**
  * Deterministisk spilkode- og seed-system til fælles klassedyst uden server/database.
- * Koden indkoder temapakke, antal runder, timer og seed, så hele klassen får præcis
- * de samme lande i samme rækkefølge.
+ * Koden indkoder kernestofområde, temapakke, antal runder, timer og seed, så hele klassen får
+ * præcis de samme lande og det samme kernestofområde i samme rækkefølge.
  */
 
+import {
+  CURRICULUM_TOPICS,
+  CurriculumTopicId,
+  getCurriculumTopic,
+} from '../config/curriculumTopics';
 import { THEME_PACKS, ThemePackId } from '../config/locations';
 
 export interface ClassGameSettings {
+  topicId: CurriculumTopicId;
   packId: ThemePackId;
   roundCount: number;
   timerSeconds: number;
@@ -15,9 +21,6 @@ export interface ClassGameSettings {
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-/**
- * FNV-1a 32-bit strenghash til deterministisk konvertering af kodeord til tal-seed.
- */
 function hashStringToUint32(input: string): number {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i += 1) {
@@ -27,9 +30,6 @@ function hashStringToUint32(input: string): number {
   return hash >>> 0;
 }
 
-/**
- * Mulberry32 deterministisk pseudo-tilfældig talgenerator.
- */
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -41,9 +41,6 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/**
- * Blander en liste deterministisk ud fra en tekst-seed (eller tilfældigt hvis seed er tom).
- */
 export function seededShuffle<T>(items: T[], seed?: string): T[] {
   const copy = [...items];
   const rand =
@@ -58,9 +55,6 @@ export function seededShuffle<T>(items: T[], seed?: string): T[] {
   return copy;
 }
 
-/**
- * Vælger et deterministisk indeks i intervallet [0, maxExclusive - 1] ud fra en tekst-seed.
- */
 export function pickDeterministicIndex(seed: string, maxExclusive: number): number {
   if (maxExclusive <= 1) return 0;
   return hashStringToUint32(seed.trim().toUpperCase()) % maxExclusive;
@@ -75,20 +69,22 @@ export function generateRandomSeed(length = 4): string {
 }
 
 /**
- * Bygger en kompakt klassekode ud fra spillets indstillinger, f.eks. "EUZ-5-120-K7M2".
+ * Bygger en kompakt klassekode, f.eks. "UBAL-EUZ-5-120-K7M2".
  */
 export function encodeClassCode(settings: ClassGameSettings): string {
+  const topic = getCurriculumTopic(settings.topicId);
   const pack = THEME_PACKS.find((p) => p.id === settings.packId) ?? THEME_PACKS[0];
-  const cleanSeed = settings.seed
-    .toUpperCase()
-    .replace(/[^A-Z0-9ÆØÅ]/g, '')
-    .slice(0, 8) || generateRandomSeed(4);
-  return `${pack.shortCode}-${settings.roundCount}-${settings.timerSeconds}-${cleanSeed}`;
+  const cleanSeed =
+    settings.seed
+      .toUpperCase()
+      .replace(/[^A-Z0-9ÆØÅ]/g, '')
+      .slice(0, 8) || generateRandomSeed(4);
+  return `${topic.shortCode}-${pack.shortCode}-${settings.roundCount}-${settings.timerSeconds}-${cleanSeed}`;
 }
 
 /**
- * Fortolker en klassekode indtastet af eleverne eller læst fra URL'en.
- * Understøtter både fuld struktureret kode ("EUZ-5-120-K7M2") og et frit kodeord ("2GA").
+ * Fortolker både ny 5-dels kode ("UBAL-EUZ-5-120-K7M2"), ældre 4-dels kode ("EUZ-5-120-K7M2")
+ * og et frit kodeord ("2GA").
  */
 export function decodeClassCode(
   rawInput: string,
@@ -98,6 +94,38 @@ export function decodeClassCode(
   if (!trimmed) return null;
 
   const parts = trimmed.split('-').filter(Boolean);
+
+  // Ny 5-dels kode med kernestofområde først
+  if (parts.length >= 5) {
+    const [topicShort, packShort, roundsStr, timerStr, ...seedParts] = parts;
+    const matchedTopic = CURRICULUM_TOPICS.find((t) => t.shortCode === topicShort);
+    const matchedPack = THEME_PACKS.find((p) => p.shortCode === packShort);
+    const parsedRounds = Number.parseInt(roundsStr, 10);
+    const parsedTimer = Number.parseInt(timerStr, 10);
+    const seed = seedParts.join('').replace(/[^A-Z0-9ÆØÅ]/g, '').slice(0, 8);
+
+    if (
+      matchedTopic &&
+      matchedPack &&
+      Number.isFinite(parsedRounds) &&
+      parsedRounds >= 1 &&
+      parsedRounds <= 36 &&
+      Number.isFinite(parsedTimer) &&
+      parsedTimer >= 0 &&
+      parsedTimer <= 600 &&
+      seed.length > 0
+    ) {
+      return {
+        topicId: matchedTopic.id,
+        packId: matchedPack.id,
+        roundCount: parsedRounds,
+        timerSeconds: parsedTimer,
+        seed,
+      };
+    }
+  }
+
+  // Bagudkompatibel 4-dels kode uden kernestofområde
   if (parts.length >= 4) {
     const [packShort, roundsStr, timerStr, ...seedParts] = parts;
     const matchedPack = THEME_PACKS.find((p) => p.shortCode === packShort);
@@ -116,6 +144,7 @@ export function decodeClassCode(
       seed.length > 0
     ) {
       return {
+        topicId: fallback.topicId,
         packId: matchedPack.id,
         roundCount: parsedRounds,
         timerSeconds: parsedTimer,

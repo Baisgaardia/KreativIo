@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  BookOpen,
   Check,
   Clock,
   Copy,
@@ -21,6 +22,11 @@ import {
   User,
   X,
 } from 'lucide-react';
+import {
+  CURRICULUM_TOPICS,
+  CurriculumTopicId,
+  getCurriculumTopic,
+} from '../config/curriculumTopics';
 import { GameLocation, THEME_PACKS, ThemePackId } from '../config/locations';
 import { getCountryNameDa, OECD_SOURCE_CITATION } from '../data/oecdTranslations';
 import { formatPoints } from '../utils/geo';
@@ -36,6 +42,8 @@ interface StartScreenProps {
   locations: GameLocation[];
   disabledLocationIds: string[];
   onToggleLocationEnabled: (id: string) => void;
+  topicId: CurriculumTopicId;
+  onChangeTopicId: (topicId: CurriculumTopicId) => void;
   packId: ThemePackId;
   onChangePackId: (packId: ThemePackId) => void;
   roundCount: number;
@@ -67,6 +75,8 @@ export function StartScreen({
   locations,
   disabledLocationIds,
   onToggleLocationEnabled,
+  topicId,
+  onChangeTopicId,
   packId,
   onChangePackId,
   roundCount,
@@ -119,6 +129,8 @@ export function StartScreen({
     [locations, disabledSet]
   );
 
+  const selectedTopic = useMemo(() => getCurriculumTopic(topicId), [topicId]);
+
   const selectedPack = useMemo(
     () => THEME_PACKS.find((p) => p.id === packId) ?? THEME_PACKS[0],
     [packId]
@@ -149,6 +161,7 @@ export function StartScreen({
 
   const handleGenerateCode = () => {
     const generated = encodeClassCode({
+      topicId,
       packId,
       roundCount: effectiveRounds,
       timerSeconds,
@@ -167,12 +180,13 @@ export function StartScreen({
       return;
     }
     const parsed = decodeClassCode(trimmed, {
+      topicId,
       packId,
       roundCount: effectiveRounds,
       timerSeconds,
     });
     if (!parsed) {
-      setCodeMessage('Kunne ikke aflæse koden. Prøv f.eks. EUZ-5-120-K7M2 eller 2GA.');
+      setCodeMessage('Kunne ikke aflæse koden. Prøv f.eks. UBAL-EUZ-5-120-K7M2 eller 2GA.');
       return;
     }
     const normalized = encodeClassCode(parsed);
@@ -185,6 +199,7 @@ export function StartScreen({
     const targetCode =
       activeClassCode ||
       encodeClassCode({
+        topicId,
         packId,
         roundCount: effectiveRounds,
         timerSeconds,
@@ -283,14 +298,47 @@ export function StartScreen({
             </p>
             <h1 className="mt-2.5 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
               OECD GeoGuessr –{' '}
-              <span className="text-emerald-400">Priskonkurrenceevne</span>
+              <span className="text-emerald-400">{selectedTopic.nameDa}</span>
             </h1>
             <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-300">
-              Afkod først sammenhængen i landets faktiske OECD-kurver for produktivitet,
-              lønomkostninger og priskonkurrence for at låse Street View op – og sæt derefter
-              nålen på verdenskortet.
+              {selectedTopic.descriptionDa}
             </p>
           </div>
+
+          {/* Kernestofområde (dropdown) */}
+          <section className="rounded-2xl border border-emerald-500/35 bg-[#101829]/95 p-4 shadow-lg">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="curriculum-topic-select"
+                className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Vælg kernestofområde</span>
+              </label>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                Periode: {selectedTopic.periodLabel} · {selectedTopic.charts.length} grafer
+              </span>
+            </div>
+
+            <select
+              id="curriculum-topic-select"
+              value={topicId}
+              onChange={(e) => onChangeTopicId(e.target.value as CurriculumTopicId)}
+              className="mt-2.5 w-full rounded-xl border border-slate-700 bg-[#090D16] px-3.5 py-2.5 text-sm font-semibold text-white transition focus:border-emerald-400 focus:outline-none"
+            >
+              {CURRICULUM_TOPICS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.nameDa} ({t.periodLabel}) – {t.taglineDa}
+                </option>
+              ))}
+            </select>
+
+            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+              {selectedTopic.mode === 'multi'
+                ? 'Fuldskærms-dataanalyse: Eleverne skal markere ALLE ubalancer/forhold for 2025 for at låse Street View op. Timeren starter først i Street View.'
+                : 'Fuldskærms-dataanalyse: Eleverne afkoder sammenhængen i de tre grafer for at låse Street View op. Timeren starter først i Street View.'}
+            </p>
+          </section>
 
           {/* Temapakke-vælger */}
           <section>
@@ -349,10 +397,9 @@ export function StartScreen({
                 <span className="font-mono tabular-nums">01</span>
                 <BarChart3 className="h-3.5 w-3.5" />
               </div>
-              <p className="mt-2 text-xs font-bold text-white">Afkod sammenhængen</p>
+              <p className="mt-2 text-xs font-bold text-white">{selectedTopic.step1TitleDa}</p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                Læs graferne og find den rigtige økonomiske sammenhæng (+1.500 pt) for at
-                låse Street View op.
+                {selectedTopic.step1DescDa}
               </p>
             </div>
 
@@ -361,10 +408,9 @@ export function StartScreen({
                 <span className="font-mono tabular-nums">02</span>
                 <MapPin className="h-3.5 w-3.5" />
               </div>
-              <p className="mt-2 text-xs font-bold text-white">Street View + kort</p>
+              <p className="mt-2 text-xs font-bold text-white">Ren Street View + kort</p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                Brug Street View og valgfrie makro-hints (-250 pt) til at ramme landet på
-                kortet (op til 5.000 pt).
+                Graferne skjules automatisk i Street View (kan genåbnes i toppen), og timeren starter først her.
               </p>
             </div>
 
@@ -545,7 +591,7 @@ export function StartScreen({
                 <div className="mt-4">
                   <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
                     <Clock className="h-3.5 w-3.5" />
-                    <span>Tidsgrænse pr. runde (valgfri)</span>
+                    <span>Street View-timer (starter efter IØ-analyse)</span>
                   </label>
                   <div className="mt-2 grid grid-cols-4 gap-2">
                     {TIMER_OPTIONS.map((opt) => {
@@ -660,8 +706,14 @@ export function StartScreen({
 
                 {/* Spiloversigt */}
                 <div className="mt-4 space-y-1.5 rounded-xl border border-slate-800/80 bg-[#0B1120] p-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Valgt pakke</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Kernestofområde</span>
+                    <span className="font-semibold text-emerald-300">
+                      {selectedTopic.nameDa}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Valgt landepakke</span>
                     <span className="font-semibold text-white">{selectedPack.nameDa}</span>
                   </div>
                   <div className="flex items-center justify-between">

@@ -1,73 +1,42 @@
-import { useEffect, useRef } from 'react';
-import L from 'leaflet';
+import { useEffect, useState } from 'react';
+import { Loader2, RefreshCw } from 'lucide-react';
 import { GameLocation } from '../config/locations';
 
 interface StreetViewStageProps {
   location: GameLocation;
-  viewMode: 'streetview' | 'aerial';
   isLocked?: boolean;
+  reloadKey?: number;
+  onReload?: () => void;
 }
 
 /**
- * Hovedvisning til Google Street View-iframe (med satellit-backup uden stednavne,
- * samt sløring når runden kræver oplåsning via IØ-sammenhængsanalysen).
+ * Fuldskærmsvisning til Google Street View-iframe.
+ * Luftfoto-tilstanden er fjernet, så lokationen kun kan afgøres via Street View og OECD-nøgletal.
+ * Genindlæsning genåbner udelukkende det præcis samme Street View-punkt uden at skifte lokation.
  */
 export function StreetViewStage({
   location,
-  viewMode,
   isLocked = false,
+  reloadKey = 0,
+  onReload,
 }: StreetViewStageProps) {
-  const aerialContainerRef = useRef<HTMLDivElement | null>(null);
-  const aerialMapRef = useRef<L.Map | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSlowLoad, setIsSlowLoad] = useState(false);
+
+  const iframeKey = `${location.id}-${location.streetViewEmbedUrl}-${reloadKey}`;
 
   useEffect(() => {
-    if (viewMode !== 'aerial' || !aerialContainerRef.current) return;
+    setIsLoading(true);
+    setIsSlowLoad(false);
 
-    if (aerialMapRef.current) {
-      aerialMapRef.current.remove();
-      aerialMapRef.current = null;
-    }
-
-    const map = L.map(aerialContainerRef.current, {
-      center: [location.lat, location.lng],
-      zoom: 16,
-      minZoom: 13,
-      maxZoom: 18,
-      zoomControl: false,
-      attributionControl: true,
-    });
-
-    L.tileLayer(
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      {
-        maxZoom: 18,
-        attribution: 'Luftfoto: Esri World Imagery',
-      }
-    ).addTo(map);
-
-    L.control.zoom({ position: 'topright' }).addTo(map);
-
-    const pulseMarker = L.circleMarker([location.lat, location.lng], {
-      radius: 8,
-      color: '#34d399',
-      weight: 2.5,
-      fillColor: '#10b981',
-      fillOpacity: 0.45,
-    }).addTo(map);
-    pulseMarker.bindTooltip('Lokationspunkt', { direction: 'top' });
-
-    aerialMapRef.current = map;
-
-    const timer = window.setTimeout(() => {
-      map.invalidateSize();
-    }, 100);
+    const slowTimer = window.setTimeout(() => {
+      setIsSlowLoad(true);
+    }, 6000);
 
     return () => {
-      window.clearTimeout(timer);
-      map.remove();
-      aerialMapRef.current = null;
+      window.clearTimeout(slowTimer);
     };
-  }, [location.lat, location.lng, viewMode]);
+  }, [iframeKey]);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#060911]">
@@ -76,20 +45,41 @@ export function StreetViewStage({
           isLocked ? 'pointer-events-none scale-105 brightness-[0.28] blur-2xl' : ''
         }`}
       >
-        {viewMode === 'streetview' ? (
-          <iframe
-            key={location.id + location.streetViewEmbedUrl}
-            src={location.streetViewEmbedUrl}
-            title="Google Street View af ukendt OECD-land"
-            className="h-full w-full border-0"
-            loading="eager"
-            allowFullScreen
-            referrerPolicy="no-referrer-when-downgrade"
-          />
-        ) : (
-          <div ref={aerialContainerRef} className="h-full w-full" />
-        )}
+        <iframe
+          key={iframeKey}
+          src={location.streetViewEmbedUrl}
+          title="Google Street View af ukendt OECD-land"
+          className="h-full w-full border-0"
+          loading="eager"
+          allowFullScreen
+          referrerPolicy="no-referrer-when-downgrade"
+          onLoad={() => {
+            setIsLoading(false);
+            setIsSlowLoad(false);
+          }}
+        />
       </div>
+
+      {/* Diskret indlæsningsbesked indtil Google Street View-iframen svarer */}
+      {isLoading && !isLocked && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[#060911]/85 px-4 text-center backdrop-blur-sm">
+          <div className="flex items-center gap-2.5 rounded-xl border border-slate-700/90 bg-[#0D1424]/95 px-4 py-2.5 text-xs font-medium text-slate-200 shadow-xl">
+            <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+            <span>Indlæser Street View…</span>
+          </div>
+
+          {isSlowLoad && onReload && (
+            <button
+              type="button"
+              onClick={onReload}
+              className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#101829] px-3.5 py-2 text-xs font-semibold text-slate-100 shadow-lg transition hover:border-emerald-500/50 hover:text-emerald-200"
+            >
+              <RefreshCw className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Genindlæs Street View</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Diskret øverste gradient-maske, så Google-embeddets øverste adressefelt ikke afslører landet */}
       <div

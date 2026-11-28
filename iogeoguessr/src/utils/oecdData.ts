@@ -3,6 +3,12 @@
  * Alle tal stammer udelukkende fra de faktiske JSON-filer; manglende år springes sikkert over.
  */
 
+import {
+  CurriculumTopicId,
+  EconomicMetricKey,
+  getMetricSpec,
+  roundToDecimals,
+} from '../config/curriculumTopics';
 import { COUNTRY_DATA_FILES } from '../data/oecdTranslations';
 
 export interface RawOecdFile {
@@ -15,6 +21,12 @@ export interface ChartDataPoint {
   pdty: number | null;
   ulcdr: number | null;
   cpidr: number | null;
+  gdp: number | null;
+  unr: number | null;
+  cpi: number | null;
+  core: number | null;
+  debt: number | null;
+  cb: number | null;
 }
 
 export interface MetricSnapshot {
@@ -33,13 +45,27 @@ export interface RecentMetricRow {
   values: Array<{ year: number; value: number | null }>;
 }
 
+export interface Metrics2025 {
+  pdty: number | null;
+  ulcdr: number | null;
+  cpidr: number | null;
+  gdp: number | null;
+  unr: number | null;
+  cpi: number | null;
+  core: number | null;
+  debt: number | null;
+  cb: number | null;
+}
+
 export interface CountryEconomicSummary {
   countryCode: string;
   series: ChartDataPoint[];
   pdty: MetricSnapshot;
   ulcdr: MetricSnapshot;
   cpidr: MetricSnapshot;
+  metrics2025: Metrics2025;
   latestInflation: { year: number; value: number } | null;
+  latestCoreInflation: { year: number; value: number } | null;
   latestCurrentAccount: { year: number; value: number } | null;
   latestGdpGrowth: { year: number; value: number } | null;
   latestUnemployment: { year: number; value: number } | null;
@@ -110,6 +136,14 @@ function getLatestEntry(
     }
   }
   return null;
+}
+
+function getExactYearValue(
+  indicatorMap: Record<string, number | null | undefined> | undefined,
+  year: number
+): number | null {
+  if (!indicatorMap) return null;
+  return toFiniteNumber(indicatorMap[String(year)]);
 }
 
 function buildRecentRow(
@@ -188,6 +222,12 @@ export function analyzeCountryData(
   const pdtyMap = raw.dataMap?.PDTY ?? {};
   const ulcdrMap = raw.dataMap?.ULCDR ?? {};
   const cpidrMap = raw.dataMap?.CPIDR ?? {};
+  const gdpMap = raw.dataMap?.GDPV_ANNPCT ?? {};
+  const unrMap = raw.dataMap?.UNR ?? {};
+  const cpiMap = raw.dataMap?.CPI_YTYPCT ?? {};
+  const coreMap = raw.dataMap?.PCORE_YTYPCT ?? {};
+  const debtMap = raw.dataMap?.GGFLMQ ?? {};
+  const cbMap = raw.dataMap?.CBGDPR ?? {};
 
   let missingYearsCount = 0;
   const series: ChartDataPoint[] = [];
@@ -197,14 +237,42 @@ export function analyzeCountryData(
     const pdty = toFiniteNumber(pdtyMap[key]);
     const ulcdr = toFiniteNumber(ulcdrMap[key]);
     const cpidr = toFiniteNumber(cpidrMap[key]);
+    const gdp = toFiniteNumber(gdpMap[key]);
+    const unr = toFiniteNumber(unrMap[key]);
+    const cpi = toFiniteNumber(cpiMap[key]);
+    const core = toFiniteNumber(coreMap[key]);
+    const debt = toFiniteNumber(debtMap[key]);
+    const cb = toFiniteNumber(cbMap[key]);
 
-    if (pdty === null && ulcdr === null && cpidr === null) {
+    if (
+      pdty === null &&
+      ulcdr === null &&
+      cpidr === null &&
+      gdp === null &&
+      unr === null &&
+      cpi === null &&
+      core === null &&
+      debt === null &&
+      cb === null
+    ) {
       missingYearsCount += 1;
       continue;
     }
 
-    series.push({ year, pdty, ulcdr, cpidr });
+    series.push({ year, pdty, ulcdr, cpidr, gdp, unr, cpi, core, debt, cb });
   }
+
+  const metrics2025: Metrics2025 = {
+    pdty: getExactYearValue(pdtyMap, 2025),
+    ulcdr: getExactYearValue(ulcdrMap, 2025),
+    cpidr: getExactYearValue(cpidrMap, 2025),
+    gdp: getExactYearValue(gdpMap, 2025),
+    unr: getExactYearValue(unrMap, 2025),
+    cpi: getExactYearValue(cpiMap, 2025),
+    core: getExactYearValue(coreMap, 2025),
+    debt: getExactYearValue(debtMap, 2025),
+    cb: getExactYearValue(cbMap, 2025),
+  };
 
   return {
     countryCode,
@@ -212,11 +280,13 @@ export function analyzeCountryData(
     pdty: buildSnapshot(pdtyMap, raw.years, 2015, 2025),
     ulcdr: buildSnapshot(ulcdrMap, raw.years, 2015, 2025),
     cpidr: buildSnapshot(cpidrMap, raw.years, 2015, 2025),
-    latestInflation: getLatestEntry(raw.dataMap?.CPI_YTYPCT, raw.years, 2025),
-    latestCurrentAccount: getLatestEntry(raw.dataMap?.CBGDPR, raw.years, 2025),
-    latestGdpGrowth: getLatestEntry(raw.dataMap?.GDPV_ANNPCT, raw.years, 2025),
-    latestUnemployment: getLatestEntry(raw.dataMap?.UNR, raw.years, 2025),
-    latestPublicDebt: getLatestEntry(raw.dataMap?.GGFLMQ, raw.years, 2025),
+    metrics2025,
+    latestInflation: getLatestEntry(cpiMap, raw.years, 2025),
+    latestCoreInflation: getLatestEntry(coreMap, raw.years, 2025),
+    latestCurrentAccount: getLatestEntry(cbMap, raw.years, 2025),
+    latestGdpGrowth: getLatestEntry(gdpMap, raw.years, 2025),
+    latestUnemployment: getLatestEntry(unrMap, raw.years, 2025),
+    latestPublicDebt: getLatestEntry(debtMap, raw.years, 2025),
     hintGroups: {
       pricesAndGrowth: [
         buildRecentRow(raw.dataMap, 'GDPV_ANNPCT', 'BNP-vækst', '%'),
@@ -237,6 +307,20 @@ export function analyzeCountryData(
   };
 }
 
+/**
+ * Returnerer 2025-værdien afrundet til præcis den decimalpræcision, som vises på grafkortet,
+ * så tærskeltjek og synlige tal altid stemmer 100 % overens.
+ */
+export function getDisplayedMetric2025(
+  summary: CountryEconomicSummary,
+  key: EconomicMetricKey
+): number | null {
+  const raw = summary.metrics2025[key];
+  if (raw === null || !Number.isFinite(raw)) return null;
+  const spec = getMetricSpec(key);
+  return roundToDecimals(raw, spec.decimals);
+}
+
 export function formatDaNumber(value: number | null, decimals = 1): string {
   if (value === null || !Number.isFinite(value)) return '–';
   return value.toFixed(decimals).replace('.', ',');
@@ -248,13 +332,104 @@ export function formatSignedDaNumber(value: number | null, decimals = 1): string
   return `${sign}${value.toFixed(decimals).replace('.', ',')}`;
 }
 
+export function formatMetricValue(
+  key: EconomicMetricKey,
+  value: number | null
+): string {
+  if (value === null || !Number.isFinite(value)) return '–';
+  const spec = getMetricSpec(key);
+  const formatted = spec.signed
+    ? formatSignedDaNumber(value, spec.decimals)
+    : formatDaNumber(value, spec.decimals);
+  return `${formatted}${spec.unitSuffix}`;
+}
+
 /**
- * Genererer en faktabaseret, kort dansk opsummering ud fra landets faktiske OECD-nøgletal.
+ * Genererer en faktabaseret, kort dansk opsummering tilpasset det valgte kernestofområde.
  */
 export function buildFactualEconomicSummary(
   countryNameDa: string,
-  summary: CountryEconomicSummary
+  summary: CountryEconomicSummary,
+  topicId: CurriculumTopicId = 'competitiveness'
 ): string {
+  const m = summary.metrics2025;
+
+  if (topicId === 'imbalances') {
+    const parts: string[] = [];
+    if (m.gdp !== null && m.unr !== null) {
+      parts.push(
+        `I 2025 har ${countryNameDa} en real BNP-vækst på ${formatSignedDaNumber(m.gdp, 2)} % og en arbejdsløshed på ${formatDaNumber(m.unr, 2)} %.`
+      );
+    }
+    if (m.cpi !== null && m.core !== null) {
+      parts.push(
+        `Den samlede inflation ligger på ${formatDaNumber(m.cpi, 2)} %, mens kerneinflationen er ${formatDaNumber(m.core, 2)} %.`
+      );
+    }
+    const debtText =
+      m.debt !== null
+        ? `offentlig bruttogæld på ${formatDaNumber(m.debt, 1)} % af BNP`
+        : 'ingen registreret OECD-opgørelse for offentlig gæld i 2025';
+    const cbText =
+      m.cb !== null
+        ? `betalingsbalance på ${formatSignedDaNumber(m.cb, 2)} % af BNP`
+        : null;
+    parts.push(
+      `Samtidig viser 2025-tallene ${debtText}${cbText ? ` og en ${cbText}` : ''}.`
+    );
+    return parts.join(' ');
+  }
+
+  if (topicId === 'labor_market') {
+    const parts: string[] = [];
+    if (m.unr !== null && m.gdp !== null) {
+      parts.push(
+        `På arbejdsmarkedet i ${countryNameDa} er ledigheden ${formatDaNumber(m.unr, 2)} % i 2025 ved en BNP-vækst på ${formatSignedDaNumber(m.gdp, 2)} %.`
+      );
+    }
+    if (m.cpi !== null && m.core !== null) {
+      parts.push(
+        `Samlet inflation ligger på ${formatDaNumber(m.cpi, 2)} % og kerneinflationen på ${formatDaNumber(m.core, 2)} %.`
+      );
+    }
+    if (m.cpidr !== null) {
+      parts.push(
+        `Priskonkurrenceindekset ligger i 2025 på ${formatDaNumber(m.cpidr, 1)} (2021 = 100), hvilket indikerer ${
+          m.cpidr > 100
+            ? 'et højere relativt prisniveau end i 2021'
+            : 'et lavere eller stabilt relativt prisniveau siden 2021'
+        }.`
+      );
+    }
+    return parts.join(' ');
+  }
+
+  if (topicId === 'inflation') {
+    const parts: string[] = [];
+    if (m.cpi !== null && m.core !== null) {
+      const ecbEval =
+        m.cpi > 2
+          ? "over ECB's 2 %-mål"
+          : m.cpi >= 1
+            ? 'inden for intervallet for stabile priser (1–2 %)'
+            : 'under 1 %-grænsen for stabile priser';
+      parts.push(
+        `I 2025 ligger den samlede inflation i ${countryNameDa} på ${formatDaNumber(m.cpi, 2)} % (${ecbEval}), mens kerneinflationen er ${formatDaNumber(m.core, 2)} %.`
+      );
+    }
+    if (m.ulcdr !== null) {
+      parts.push(
+        `De relative lønomkostninger ligger på indeks ${formatDaNumber(m.ulcdr, 1)} (2021 = 100), hvilket ${
+          m.ulcdr > 100
+            ? 'viser højere lønomkostningspres relativt til 2021'
+            : 'viser afdæmpet lønomkostningspres relativt til 2021'
+        }.`
+      );
+    }
+    return parts.join(' ');
+  }
+
+  // Standard: Priskonkurrenceevne
   const parts: string[] = [];
 
   if (summary.pdty.referenceValue !== null && summary.pdty.latestValue !== null) {
@@ -290,12 +465,12 @@ export function buildFactualEconomicSummary(
     const extras: string[] = [];
     if (summary.latestInflation !== null) {
       extras.push(
-        `samlet inflation på ${formatDaNumber(summary.latestInflation.value, 1)} % (${summary.latestInflation.year})`
+        `samlet inflation på ${formatDaNumber(summary.latestInflation.value, 2)} % (${summary.latestInflation.year})`
       );
     }
     if (summary.latestCurrentAccount !== null) {
       extras.push(
-        `betalingsbalance på ${formatSignedDaNumber(summary.latestCurrentAccount.value, 1)} % af BNP (${summary.latestCurrentAccount.year})`
+        `betalingsbalance på ${formatSignedDaNumber(summary.latestCurrentAccount.value, 2)} % af BNP (${summary.latestCurrentAccount.year})`
       );
     }
     if (summary.latestPublicDebt !== null) {
@@ -307,4 +482,48 @@ export function buildFactualEconomicSummary(
   }
 
   return parts.join(' ');
+}
+
+/**
+ * Genererer et temarelevant refleksionsspørgsmål til makkerparret / klassen.
+ */
+export function buildTopicReflectionQuestion(
+  topicId: CurriculumTopicId,
+  countryNameDa: string,
+  defaultReflectionQuestion: string,
+  summary: CountryEconomicSummary | null
+): string {
+  if (topicId === 'competitiveness' || !summary) {
+    return defaultReflectionQuestion;
+  }
+
+  const m = summary.metrics2025;
+  if (topicId === 'imbalances') {
+    if (m.debt !== null && m.debt > 100) {
+      return `Hvordan begrænser den meget høje offentlige gæld (${formatDaNumber(m.debt, 1)} % af BNP) i ${countryNameDa} mulighederne for at føre ekspansiv finanspolitik, hvis væksten bremser op?`;
+    }
+    if (m.unr !== null && m.unr < 4 && m.cpi !== null && m.cpi > 2) {
+      return `${countryNameDa} kombinerer lav arbejdsløshed (${formatDaNumber(m.unr, 2)} %) med inflation over 2 %. Hvilke målkonflikter opstår i den økonomiske politik?`;
+    }
+    if (m.cb !== null && m.cb > 6) {
+      return `${countryNameDa} har et stort betalingsbalanceoverskud (${formatSignedDaNumber(m.cb, 2)} % af BNP). Hvorfor kan vedvarende store overskud også ses som en makroøkonomisk ubalance?`;
+    }
+    return `Hvilken af de påviste 2025-ubalancer i ${countryNameDa} vurderer I som mest alvorlig, og hvilke økonomisk-politiske instrumenter vil I bruge for at rette op på den?`;
+  }
+
+  if (topicId === 'labor_market') {
+    if (m.unr !== null && m.unr < 4) {
+      return `Med en arbejdsløshed på ${formatDaNumber(m.unr, 2)} % i ${countryNameDa}: Hvilke strukturpolitiske tiltag kan øge arbejdsudbuddet og modvirke flaskehalse og lønpres?`;
+    }
+    if (m.unr !== null && m.unr > 8) {
+      return `Ledigheden i ${countryNameDa} er ${formatDaNumber(m.unr, 2)} % i 2025. Hvordan kan I skelne mellem konjunkturledighed og strukturel ledighed, og hvilken politik kræver de to typer?`;
+    }
+    return `Hvordan hænger udviklingen i arbejdsløshed, inflation og priskonkurrenceevne i ${countryNameDa} sammen via Phillips-kurven og arbejdsmarkedets struktur?`;
+  }
+
+  // inflation
+  if (m.core !== null && m.cpi !== null && m.core > m.cpi) {
+    return `I ${countryNameDa} er kerneinflationen (${formatDaNumber(m.core, 2)} %) højere end den samlede inflation (${formatDaNumber(m.cpi, 2)} %). Hvorfor er det særligt vigtigt for centralbankens rentesætning?`;
+  }
+  return `Vurdér inflationsbilledet i ${countryNameDa} (samlet inflation ${formatDaNumber(m.cpi, 2)} % mod ECB's 2 %-mål): Bør pengepolitikken strammes, fastholdes eller lempes – og hvordan spiller lønomkostningerne ind?`;
 }

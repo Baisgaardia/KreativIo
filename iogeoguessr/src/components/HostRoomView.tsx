@@ -24,15 +24,18 @@ import {
   UserX,
 } from 'lucide-react';
 import type { PublicRoomSnapshot } from '../../shared/roomTypes';
+import { getCurriculumTopic } from '../config/curriculumTopics';
 import { applySpotToLocation, type GameLocation } from '../config/locations';
 import {
   getCountryNameDa,
   getCurrencyRegimeLabel,
 } from '../data/oecdTranslations';
+import { getDetectedImbalancesForTopic } from '../utils/bonusQuestion';
 import { formatDistanceKm, formatPoints } from '../utils/geo';
 import { addDanishMapTileLayer, DANISH_ZOOM_CONTROL_OPTIONS } from '../utils/mapTiles';
 import {
   buildFactualEconomicSummary,
+  buildTopicReflectionQuestion,
   CountryEconomicSummary,
   fetchCountrySummary,
 } from '../utils/oecdData';
@@ -162,13 +165,18 @@ export function HostRoomView({
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Tikkende ur til nedtælling i playing-fasen
+  // Tikkende ur til individuelle elev-nedtællinger i playing-fasen
   useEffect(() => {
-    if (snapshot.phase !== 'playing' || !snapshot.roundEndsAt) return;
+    if (snapshot.phase !== 'playing' || snapshot.timerSeconds <= 0) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 500);
     return () => window.clearInterval(id);
-  }, [snapshot.phase, snapshot.roundEndsAt]);
+  }, [snapshot.phase, snapshot.timerSeconds]);
+
+  const activeTopic = useMemo(
+    () => getCurriculumTopic(snapshot.topicId),
+    [snapshot.topicId]
+  );
 
   const currentLocation: GameLocation | null = useMemo(() => {
     if (!snapshot.currentLocationId) return null;
@@ -261,12 +269,11 @@ export function HostRoomView({
   const submittedCount = snapshot.players.filter((p) => p.currentRoundSubmitted).length;
   const allSubmitted = totalPlayers > 0 && submittedCount === totalPlayers;
 
-  const remainingSeconds = useMemo(() => {
-    if (!snapshot.roundEndsAt) return null;
+  const getPlayerRemainingSeconds = (endsAt: number | null): number | null => {
+    if (!endsAt) return null;
     const estimatedServerNow = nowMs + serverClockOffsetRef.current;
-    const remaining = Math.ceil((snapshot.roundEndsAt - estimatedServerNow) / 1000);
-    return Math.max(0, remaining);
-  }, [snapshot.roundEndsAt, nowMs]);
+    return Math.max(0, Math.ceil((endsAt - estimatedServerNow) / 1000));
+  };
 
   const handleCopy = async (type: 'code' | 'link' | 'results') => {
     let text = snapshot.roomCode;
@@ -274,7 +281,7 @@ export function HostRoomView({
       text = joinUrl;
     } else if (type === 'results') {
       const lines = [
-        `OECD GeoGuessr · Lærerrum ${snapshot.roomCode} (${snapshot.packName}, ${snapshot.totalRounds} runder)`,
+        `OECD GeoGuessr · ${activeTopic.nameDa} · Lærerrum ${snapshot.roomCode} (${snapshot.packName}, ${snapshot.totalRounds} runder)`,
         ...snapshot.players.map(
           (p, idx) =>
             `${idx + 1}. ${p.name}: ${formatPoints(p.totalScore)} pt (IØ 1. forsøg: ${p.firstTryCount}/${snapshot.totalRounds}, gns. afstand: ${
@@ -310,7 +317,7 @@ export function HostRoomView({
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              {snapshot.packName} ·{' '}
+              {activeTopic.nameDa} · {snapshot.packName} ·{' '}
               {snapshot.phase === 'lobby'
                 ? `${snapshot.totalRounds} runder klar`
                 : snapshot.phase === 'finished'
@@ -438,20 +445,26 @@ export function HostRoomView({
             </div>
 
             <div className="mt-5 space-y-2 rounded-xl border border-slate-800/80 bg-[#0B1120] p-3.5 text-xs">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">Kernestofområde</span>
+                <span className="font-semibold text-emerald-300">{activeTopic.nameDa}</span>
+              </div>
+              <div className="flex justify-between gap-2">
                 <span className="text-slate-400">Temapakke</span>
                 <span className="font-semibold text-white">{snapshot.packName}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-slate-400">Antal runder</span>
                 <span className="font-mono font-semibold text-white tabular-nums">
                   {snapshot.totalRounds}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Tidsgrænse pr. runde</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">Street View-timer</span>
                 <span className="font-mono font-semibold text-white tabular-nums">
-                  {snapshot.timerSeconds > 0 ? formatClock(snapshot.timerSeconds) : 'Styres af lærer'}
+                  {snapshot.timerSeconds > 0
+                    ? `${formatClock(snapshot.timerSeconds)} (starter efter IØ-analyse)`
+                    : 'Styres af lærer'}
                 </span>
               </div>
             </div>
@@ -543,16 +556,15 @@ export function HostRoomView({
                 </h1>
               </div>
 
-              {remainingSeconds !== null && (
-                <div
-                  className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 font-mono text-2xl font-extrabold tabular-nums ${
-                    remainingSeconds <= 15
-                      ? 'border-rose-500/60 bg-rose-500/15 text-rose-300'
-                      : 'border-slate-700 bg-[#090D16] text-amber-300'
-                  }`}
-                >
-                  <Clock className="h-5 w-5" />
-                  <span>{formatClock(remainingSeconds)}</span>
+              {snapshot.timerSeconds > 0 && (
+                <div className="flex items-center gap-2 rounded-xl border border-slate-700 bg-[#090D16] px-4 py-2.5 text-xs text-slate-300">
+                  <Clock className="h-4 w-4 text-amber-300" />
+                  <div>
+                    <p className="font-semibold text-white">Individuel Street View-timer</p>
+                    <p className="font-mono text-[11px] text-amber-300 tabular-nums">
+                      {formatClock(snapshot.timerSeconds)} pr. gruppe efter IØ-analyse
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
@@ -612,31 +624,44 @@ export function HostRoomView({
               </div>
               <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
                 {snapshot.players.map((p) => {
+                  const playerRemaining = getPlayerRemainingSeconds(p.currentRoundEndsAt);
                   const statusLabel = p.currentRoundSubmitted
                     ? 'Gæt låst'
                     : p.currentRoundUnlocked
-                      ? 'Street View åben'
+                      ? playerRemaining !== null
+                        ? playerRemaining <= 0
+                          ? 'Tid udløbet'
+                          : `Street View · ${formatClock(playerRemaining)}`
+                        : 'Street View åben'
                       : 'Analyserer grafer';
+                  const isPlayerUrgent =
+                    !p.currentRoundSubmitted &&
+                    playerRemaining !== null &&
+                    playerRemaining <= 15;
                   return (
                     <div
                       key={p.playerId}
                       className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
                         p.currentRoundSubmitted
                           ? 'border-emerald-500/40 bg-emerald-500/10'
-                          : p.currentRoundUnlocked
-                            ? 'border-sky-500/35 bg-sky-500/8'
-                            : 'border-slate-800 bg-[#0B1120]'
+                          : isPlayerUrgent
+                            ? 'border-rose-500/45 bg-rose-500/10'
+                            : p.currentRoundUnlocked
+                              ? 'border-sky-500/35 bg-sky-500/8'
+                              : 'border-slate-800 bg-[#0B1120]'
                       }`}
                     >
                       <span className="truncate font-semibold text-white">{p.name}</span>
                       <div className="flex shrink-0 items-center gap-2">
                         <span
-                          className={`font-mono text-[11px] font-semibold ${
+                          className={`font-mono text-[11px] font-semibold tabular-nums ${
                             p.currentRoundSubmitted
                               ? 'text-emerald-300'
-                              : p.currentRoundUnlocked
-                                ? 'text-sky-300'
-                                : 'text-slate-500'
+                              : isPlayerUrgent
+                                ? 'text-rose-300'
+                                : p.currentRoundUnlocked
+                                  ? 'text-sky-300'
+                                  : 'text-slate-500'
                           }`}
                         >
                           {statusLabel}
@@ -662,16 +687,14 @@ export function HostRoomView({
               <p className="text-xs text-slate-400">
                 {allSubmitted
                   ? 'Alle deltagere har låst deres gæt – klar til fælles opsamling!'
-                  : remainingSeconds === 0
-                    ? 'Tiden er gået – klik for at afsløre landet og vise stillingen.'
-                    : 'Du kan afslutte runden når alle er klar, eller når du vil samle op.'}
+                  : 'Du kan afslutte runden når alle er klar, eller når du vil samle op på tavlen.'}
               </p>
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={onRevealRound}
                 className={`flex items-center gap-2 rounded-xl px-6 py-3.5 text-sm font-extrabold shadow-lg transition active:scale-[0.99] disabled:opacity-60 ${
-                  allSubmitted || remainingSeconds === 0
+                  allSubmitted
                     ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/25 hover:bg-emerald-400'
                     : 'bg-amber-400 text-slate-950 shadow-amber-400/20 hover:bg-amber-300'
                 }`}
@@ -738,15 +761,38 @@ export function HostRoomView({
                 </span>
               </div>
               <p className="mt-2 text-base font-semibold leading-snug text-white">
-                {currentLocation.reflectionQuestion}
+                {buildTopicReflectionQuestion(
+                  snapshot.topicId,
+                  getCountryNameDa(currentLocation.countryCode),
+                  currentLocation.reflectionQuestion,
+                  revealedSummary
+                )}
               </p>
               {revealedSummary && (
-                <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                  {buildFactualEconomicSummary(
-                    getCountryNameDa(currentLocation.countryCode),
-                    revealedSummary
+                <>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-300">
+                    {buildFactualEconomicSummary(
+                      getCountryNameDa(currentLocation.countryCode),
+                      revealedSummary,
+                      snapshot.topicId
+                    )}
+                  </p>
+                  {activeTopic.mode === 'multi' && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {getDetectedImbalancesForTopic(
+                        snapshot.topicId,
+                        revealedSummary
+                      ).map((item) => (
+                        <span
+                          key={item.id}
+                          className="rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-200"
+                        >
+                          {item.title}
+                        </span>
+                      ))}
+                    </div>
                   )}
-                </p>
+                </>
               )}
             </section>
           </div>

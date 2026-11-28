@@ -3,15 +3,18 @@ import {
   BarChart3,
   CheckCircle2,
   Clock,
-  Eye,
   Globe2,
   Hash,
   Home,
   Loader2,
-  Satellite,
+  RefreshCw,
   Users,
 } from 'lucide-react';
 import type { PublicRoomSnapshot } from '../shared/roomTypes';
+import {
+  CurriculumTopicId,
+  getCurriculumTopic,
+} from './config/curriculumTopics';
 import {
   applySpotToLocation,
   GameLocation,
@@ -20,9 +23,9 @@ import {
   THEME_PACKS,
   ThemePackId,
 } from './config/locations';
-import { AnalysisUnlockCard } from './components/AnalysisUnlockCard';
 import { EconomyPanel, HintGroupId } from './components/EconomyPanel';
 import { EndScreen } from './components/EndScreen';
+import { FullScreenAnalysisStage } from './components/FullScreenAnalysisStage';
 import { GuessMap } from './components/GuessMap';
 import { HostRoomView } from './components/HostRoomView';
 import { RoundResult, RoundResultRecord } from './components/RoundResult';
@@ -90,6 +93,7 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('start');
 
   // Spilindstillinger
+  const [topicId, setTopicId] = useState<CurriculumTopicId>('competitiveness');
   const [packId, setPackId] = useState<ThemePackId>('all');
   const [roundCount, setRoundCount] = useState<number>(5);
   const [timerSeconds, setTimerSeconds] = useState<number>(0);
@@ -117,6 +121,7 @@ export default function App() {
   >({});
   const serverClockOffsetRef = useRef<number>(0);
   const autoLockedRoundRef = useRef<number>(-1);
+  const pendingUnlockRef = useRef<{ roundIndex: number; attempts: number } | null>(null);
 
   // Aktiv rundes UI-tilstand (bruges både i solo og i elev-rum)
   const [selectedGuess, setSelectedGuess] = useState<Coordinates | null>(null);
@@ -126,8 +131,9 @@ export default function App() {
   const [unlockedHints, setUnlockedHints] = useState<HintGroupId[]>([]);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
-  const [isEconomyPanelOpen, setIsEconomyPanelOpen] = useState<boolean>(true);
-  const [stageViewMode, setStageViewMode] = useState<'streetview' | 'aerial'>('streetview');
+  // Nøgletalspanelet er skjult som standard i Street View og åbnes kun via "Vis nøgletal"
+  const [isEconomyPanelOpen, setIsEconomyPanelOpen] = useState<boolean>(false);
+  const [streetViewReloadKey, setStreetViewReloadKey] = useState<number>(0);
 
   const [currentSummary, setCurrentSummary] = useState<CountryEconomicSummary | null>(null);
   const [denmarkSummary, setDenmarkSummary] = useState<CountryEconomicSummary | null>(null);
@@ -149,11 +155,13 @@ export default function App() {
     const urlCode = readClassCodeFromUrl();
     if (!urlCode) return;
     const decoded = decodeClassCode(urlCode, {
+      topicId: 'competitiveness',
       packId: 'all',
       roundCount: 5,
       timerSeconds: 0,
     });
     if (!decoded) return;
+    setTopicId(decoded.topicId);
     setPackId(decoded.packId);
     setRoundCount(decoded.roundCount);
     setTimerSeconds(decoded.timerSeconds);
@@ -168,6 +176,14 @@ export default function App() {
         // Ignorer fejl stille
       });
   }, []);
+
+  // Aktivt kernestofområde (følger rummet for elever i lærerrum)
+  const activeTopicId: CurriculumTopicId =
+    phase === 'roomPlayer' && roomSnapshot ? roomSnapshot.topicId : topicId;
+  const activeTopic = useMemo(
+    () => getCurriculumTopic(activeTopicId),
+    [activeTopicId]
+  );
 
   // Aktiv lokation (solo eller elev-rum)
   const roomLocation: GameLocation | null = useMemo(() => {
@@ -201,6 +217,7 @@ export default function App() {
     if (roomSnapshot.phase === 'playing' && roomSnapshot.roundIndex !== lastRoomRoundRef.current) {
       lastRoomRoundRef.current = roomSnapshot.roundIndex;
       autoLockedRoundRef.current = -1;
+      pendingUnlockRef.current = null;
       const alreadyUnlocked = Boolean(roomSnapshot.me?.currentRoundUnlocked);
       const alreadySubmitted = Boolean(roomSnapshot.me?.currentRoundSubmitted);
       setSelectedGuess(null);
@@ -208,8 +225,7 @@ export default function App() {
       setAnalysisAttempts(roomSnapshot.me?.currentRoundAnalysisAttempts ?? 0);
       setAnalysisScore(roomSnapshot.me?.currentRoundAnalysisScore ?? 0);
       setUnlockedHints([]);
-      setStageViewMode('streetview');
-      setIsEconomyPanelOpen(true);
+      setIsEconomyPanelOpen(false);
       setRoomSubmittedRound(alreadySubmitted ? roomSnapshot.roundIndex : null);
       setRoomTimedOutRound(null);
     }
@@ -308,6 +324,39 @@ export default function App() {
           }
           setRoomSnapshot(snap);
           setRoomActionError(null);
+
+          // Genforsøg automatisk hvis et oplåsningskald tabte forbindelsen
+          const pending = pendingUnlockRef.current;
+          if (
+            pending &&
+            snap.phase === 'playing' &&
+            snap.roundIndex === pending.roundIndex &&
+            !snap.me.currentRoundUnlocked
+          ) {
+            void playerUnlockAnalysis({
+              roomCode: playerSession.roomCode,
+              playerId: playerSession.playerId,
+              playerToken: playerSession.playerToken,
+              roundIndex: pending.roundIndex,
+              attempts: pending.attempts,
+            })
+              .then((syncedSnap) => {
+                if (!cancelled) {
+                  pendingUnlockRef.current = null;
+                  setRoomSnapshot(syncedSnap);
+                }
+              })
+              .catch(() => {
+                // Prøver igen ved næste poll
+              });
+          } else if (
+            pending &&
+            (snap.phase !== 'playing' ||
+              snap.roundIndex !== pending.roundIndex ||
+              snap.me.currentRoundUnlocked)
+          ) {
+            pendingUnlockRef.current = null;
+          }
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -332,31 +381,38 @@ export default function App() {
     }
   }, [roomSnapshot?.serverNow]);
 
-  // Tikkende ur for elev i rum med timer
+  // Individuel elev-deadline i lærerrum (starter først når eleven har låst Street View op!)
+  const roomPlayerEndsAt =
+    phase === 'roomPlayer' && roomSnapshot?.phase === 'playing'
+      ? (roomSnapshot.me?.currentRoundEndsAt ?? null)
+      : null;
+
+  // Tikkende ur for elev i rum med individuel Street View-timer
   useEffect(() => {
-    if (phase !== 'roomPlayer' || roomSnapshot?.phase !== 'playing' || !roomSnapshot.roundEndsAt) {
+    if (!roomPlayerEndsAt) {
       return;
     }
     setRoomNowMs(Date.now());
     const id = window.setInterval(() => setRoomNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, [phase, roomSnapshot?.phase, roomSnapshot?.roundEndsAt]);
+  }, [roomPlayerEndsAt]);
 
   const roomRemainingSeconds = useMemo(() => {
-    if (phase !== 'roomPlayer' || !roomSnapshot?.roundEndsAt) return null;
+    if (!roomPlayerEndsAt) return null;
     const estimatedServerNow = roomNowMs + serverClockOffsetRef.current;
-    return Math.max(0, Math.ceil((roomSnapshot.roundEndsAt - estimatedServerNow) / 1000));
-  }, [phase, roomSnapshot?.roundEndsAt, roomNowMs]);
+    return Math.max(0, Math.ceil((roomPlayerEndsAt - estimatedServerNow) / 1000));
+  }, [roomPlayerEndsAt, roomNowMs]);
 
   const isRoomTimerExpired =
     phase === 'roomPlayer' &&
     roomSnapshot?.phase === 'playing' &&
+    isStreetViewUnlocked &&
     roomRemainingSeconds !== null &&
     roomRemainingSeconds <= 0;
 
   const currentChallenge = useMemo(
-    () => buildEconomicChallenge(currentSummary, activeRoundIndex),
-    [currentSummary, activeRoundIndex]
+    () => buildEconomicChallenge(currentSummary, activeRoundIndex, activeTopicId),
+    [currentSummary, activeRoundIndex, activeTopicId]
   );
 
   // Solo: afslut runde
@@ -410,7 +466,7 @@ export default function App() {
   const unlockedHintsRef = useRef(unlockedHints);
   unlockedHintsRef.current = unlockedHints;
 
-  // Lærerrum: lås automatisk elevens nuværende placering (eller intet gæt), når timeren udløber
+  // Lærerrum: lås automatisk elevens nuværende placering (eller intet gæt), når den individuelle timer udløber
   useEffect(() => {
     if (!isRoomTimerExpired || !playerSession || !roomSnapshot) return;
     const roundIdx = roomSnapshot.roundIndex;
@@ -446,9 +502,9 @@ export default function App() {
       });
   }, [isRoomTimerExpired, playerSession, roomSnapshot, roomSubmittedRound]);
 
-  // Solo nedtællingstimer
+  // Solo nedtællingstimer – starter FØRST når Street View er låst op!
   useEffect(() => {
-    if (phase !== 'playing' || timerSeconds <= 0) return;
+    if (phase !== 'playing' || !isStreetViewUnlocked || timerSeconds <= 0) return;
 
     const interval = window.setInterval(() => {
       setSecondsLeft((prev) => {
@@ -464,28 +520,56 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [phase, timerSeconds, currentRoundIndex]);
+  }, [phase, isStreetViewUnlocked, timerSeconds, currentRoundIndex]);
 
   // Handlers til StartScreen (solo + klassekode)
   const handleApplyClassCode = useCallback(
     (rawCode: string) => {
       const decoded = decodeClassCode(rawCode, {
+        topicId,
         packId,
         roundCount,
         timerSeconds,
       });
       if (!decoded) return;
+      setTopicId(decoded.topicId);
       setPackId(decoded.packId);
       setRoundCount(decoded.roundCount);
       setTimerSeconds(decoded.timerSeconds);
       setActiveClassCode(encodeClassCode(decoded));
     },
-    [packId, roundCount, timerSeconds]
+    [topicId, packId, roundCount, timerSeconds]
   );
 
   const handleClearClassCode = useCallback(() => {
     setActiveClassCode('');
   }, []);
+
+  const handleChangeTopicId = useCallback(
+    (nextTopicId: CurriculumTopicId) => {
+      setTopicId(nextTopicId);
+      if (activeClassCode) {
+        const decoded = decodeClassCode(activeClassCode, {
+          topicId: nextTopicId,
+          packId,
+          roundCount,
+          timerSeconds,
+        });
+        if (decoded) {
+          setActiveClassCode(
+            encodeClassCode({
+              topicId: nextTopicId,
+              packId,
+              roundCount,
+              timerSeconds,
+              seed: decoded.seed,
+            })
+          );
+        }
+      }
+    },
+    [packId, roundCount, timerSeconds, activeClassCode]
+  );
 
   const handleChangePackId = useCallback(
     (nextPackId: ThemePackId) => {
@@ -499,6 +583,7 @@ export default function App() {
       setRoundCount(clampedRounds);
       if (activeClassCode) {
         const decoded = decodeClassCode(activeClassCode, {
+          topicId,
           packId: nextPackId,
           roundCount: clampedRounds,
           timerSeconds,
@@ -506,6 +591,7 @@ export default function App() {
         if (decoded) {
           setActiveClassCode(
             encodeClassCode({
+              topicId,
               packId: nextPackId,
               roundCount: clampedRounds,
               timerSeconds,
@@ -515,7 +601,7 @@ export default function App() {
         }
       }
     },
-    [locations, disabledLocationIds, roundCount, timerSeconds, activeClassCode]
+    [locations, disabledLocationIds, topicId, roundCount, timerSeconds, activeClassCode]
   );
 
   const handleChangeRoundCount = useCallback(
@@ -523,6 +609,7 @@ export default function App() {
       setRoundCount(nextCount);
       if (activeClassCode) {
         const decoded = decodeClassCode(activeClassCode, {
+          topicId,
           packId,
           roundCount: nextCount,
           timerSeconds,
@@ -530,6 +617,7 @@ export default function App() {
         if (decoded) {
           setActiveClassCode(
             encodeClassCode({
+              topicId,
               packId,
               roundCount: nextCount,
               timerSeconds,
@@ -539,7 +627,7 @@ export default function App() {
         }
       }
     },
-    [packId, timerSeconds, activeClassCode]
+    [topicId, packId, timerSeconds, activeClassCode]
   );
 
   const handleChangeTimerSeconds = useCallback(
@@ -547,6 +635,7 @@ export default function App() {
       setTimerSeconds(nextSeconds);
       if (activeClassCode) {
         const decoded = decodeClassCode(activeClassCode, {
+          topicId,
           packId,
           roundCount,
           timerSeconds: nextSeconds,
@@ -554,6 +643,7 @@ export default function App() {
         if (decoded) {
           setActiveClassCode(
             encodeClassCode({
+              topicId,
               packId,
               roundCount,
               timerSeconds: nextSeconds,
@@ -563,7 +653,7 @@ export default function App() {
         }
       }
     },
-    [packId, roundCount, activeClassCode]
+    [topicId, packId, roundCount, activeClassCode]
   );
 
   const handleToggleLocationEnabled = useCallback((id: string) => {
@@ -609,8 +699,7 @@ export default function App() {
     setAnalysisScore(0);
     setUnlockedHints([]);
     setSecondsLeft(timerSeconds);
-    setIsEconomyPanelOpen(true);
-    setStageViewMode('streetview');
+    setIsEconomyPanelOpen(false);
     setPhase('playing');
   }, [locations, disabledLocationIds, packId, roundCount, activeClassCode, timerSeconds]);
 
@@ -631,6 +720,7 @@ export default function App() {
     try {
       const res = await createRoom({
         packName: pack.nameDa,
+        topicId,
         locationIds: ordered.map((l) => l.id),
         timerSeconds,
       });
@@ -645,7 +735,7 @@ export default function App() {
     } finally {
       setRoomActionBusy(false);
     }
-  }, [locations, disabledLocationIds, packId, roundCount, timerSeconds]);
+  }, [locations, disabledLocationIds, packId, topicId, roundCount, timerSeconds]);
 
   // Elev: deltag i lærerrum
   const handleJoinRoom = useCallback(async (roomCode: string, playerName: string) => {
@@ -725,29 +815,38 @@ export default function App() {
     setPhase('start');
   }, []);
 
-  // Elev + Solo: lås Street View op via IØ-analyse
+  // Elev + Solo: lås Street View op via fuldskærms IØ-analyse (grafer skjules & individuel timer starter!)
   const handleAnalysisUnlocked = useCallback(
     (attemptsUsed: number, pointsEarned: number) => {
-      if (isRoomTimerExpired) return;
       setAnalysisAttempts(attemptsUsed);
       setAnalysisScore(pointsEarned);
       setIsStreetViewUnlocked(true);
+      setIsEconomyPanelOpen(false);
+
+      if (phase === 'playing') {
+        setSecondsLeft(timerSeconds);
+      }
 
       if (phase === 'roomPlayer' && playerSession && roomSnapshot) {
+        const roundIdx = roomSnapshot.roundIndex;
+        pendingUnlockRef.current = { roundIndex: roundIdx, attempts: attemptsUsed };
         void playerUnlockAnalysis({
           roomCode: playerSession.roomCode,
           playerId: playerSession.playerId,
           playerToken: playerSession.playerToken,
-          roundIndex: roomSnapshot.roundIndex,
+          roundIndex: roundIdx,
           attempts: attemptsUsed,
         })
-          .then(setRoomSnapshot)
+          .then((snap) => {
+            pendingUnlockRef.current = null;
+            setRoomSnapshot(snap);
+          })
           .catch(() => {
-            // Ignorer midlertidig fejl – næste handling eller poll synkroniserer
+            // pendingUnlockRef sikrer automatisk synkronisering ved næste poll
           });
       }
     },
-    [isRoomTimerExpired, phase, playerSession, roomSnapshot]
+    [phase, timerSeconds, playerSession, roomSnapshot]
   );
 
   // Elev + Solo: lås gæt på kortet
@@ -818,8 +917,7 @@ export default function App() {
     setAnalysisScore(0);
     setUnlockedHints([]);
     setSecondsLeft(timerSeconds);
-    setStageViewMode('streetview');
-    setIsEconomyPanelOpen(true);
+    setIsEconomyPanelOpen(false);
     setPhase('playing');
   }, [currentRoundIndex, sessionLocations.length, timerSeconds]);
 
@@ -845,6 +943,8 @@ export default function App() {
         locations={locations}
         disabledLocationIds={disabledLocationIds}
         onToggleLocationEnabled={handleToggleLocationEnabled}
+        topicId={topicId}
+        onChangeTopicId={handleChangeTopicId}
         packId={packId}
         onChangePackId={handleChangePackId}
         roundCount={roundCount}
@@ -891,6 +991,7 @@ export default function App() {
   if (phase === 'finished') {
     return (
       <EndScreen
+        topicId={activeTopicId}
         results={results}
         activeClassCode={activeClassCode}
         onPlayAgain={startNewSoloGame}
@@ -913,7 +1014,10 @@ export default function App() {
             <p className="mt-4 font-mono text-xs font-bold uppercase tracking-[0.18em] text-amber-300">
               Rum {roomSnapshot.roomCode} · {roomSnapshot.packName}
             </p>
-            <h1 className="mt-1.5 text-2xl font-extrabold text-white">
+            <p className="mt-1 text-xs font-semibold text-emerald-300">
+              Kernestofområde: {activeTopic.nameDa}
+            </p>
+            <h1 className="mt-2 text-2xl font-extrabold text-white">
               Velkommen, {playerSession.playerName}!
             </h1>
             <p className="mt-2 text-sm text-slate-400">
@@ -976,6 +1080,7 @@ export default function App() {
 
       return (
         <EndScreen
+          topicId={activeTopicId}
           results={endRecords}
           activeClassCode={`RUM ${roomSnapshot.roomCode}`}
           onPlayAgain={handleLeaveRoom}
@@ -1014,11 +1119,19 @@ export default function App() {
     (isRoomPlayer ? roomSnapshot.me?.currentRoundResult?.guess : null) ?? selectedGuess
   );
 
-  const activeTimerSeconds = isRoomPlayer
-    ? roomRemainingSeconds
-    : timerSeconds > 0
-      ? secondsLeft
-      : null;
+  const effectiveConfiguredTimer = isRoomPlayer
+    ? roomSnapshot.timerSeconds
+    : timerSeconds;
+
+  // Timeren tæller KUN ned når Street View er låst op!
+  const activeTimerSeconds = !isStreetViewUnlocked
+    ? null
+    : isRoomPlayer
+      ? roomRemainingSeconds
+      : timerSeconds > 0
+        ? secondsLeft
+        : null;
+
   const isTimerUrgent = activeTimerSeconds !== null && activeTimerSeconds <= 15;
   const isTimerWarn =
     activeTimerSeconds !== null && activeTimerSeconds <= 35 && activeTimerSeconds > 15;
@@ -1090,8 +1203,14 @@ export default function App() {
             </span>
           </div>
 
+          <span className="hidden text-slate-700 sm:inline">·</span>
+          <span className="hidden text-xs font-semibold text-emerald-300 sm:inline">
+            {activeTopic.shortNameDa}
+          </span>
+
           {isRoomPlayer ? (
-            <span className="hidden items-center gap-1.5 font-mono text-[11px] text-amber-300/95 md:inline-flex">
+            <span className="hidden items-center gap-1.5 font-mono text-[11px] text-amber-300/95 lg:inline-flex">
+              <span className="text-slate-700">·</span>
               <span>RUM {roomSnapshot.roomCode}</span>
               <span className="text-slate-600">·</span>
               <span className="font-sans font-medium text-slate-300">
@@ -1100,7 +1219,7 @@ export default function App() {
             </span>
           ) : (
             activeClassCode && (
-              <span className="hidden items-center gap-1 font-mono text-[11px] text-amber-300/90 lg:inline-flex">
+              <span className="hidden items-center gap-1 font-mono text-[11px] text-amber-300/90 xl:inline-flex">
                 <Hash className="h-3 w-3" />
                 {activeClassCode}
               </span>
@@ -1108,9 +1227,16 @@ export default function App() {
           )}
         </div>
 
-        {/* Højre side: Timer, Kontroller og samlet score */}
+        {/* Højre side: Timer, Vis nøgletal (kun i Street View) og samlet score */}
         <div className="flex items-center gap-2 sm:gap-2.5">
-          {isPlayingView && activeTimerSeconds !== null && (
+          {isPlayingView && !isStreetViewUnlocked && effectiveConfiguredTimer > 0 && (
+            <div className="hidden items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200 md:flex">
+              <Clock className="h-3.5 w-3.5 text-sky-400" />
+              <span>Timer på pause</span>
+            </div>
+          )}
+
+          {isPlayingView && activeTimerSeconds !== null && !hasSubmittedCurrentRoomRound && (
             <div
               className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold tabular-nums ${
                 isTimerUrgent
@@ -1125,44 +1251,32 @@ export default function App() {
             </div>
           )}
 
+          {/* Diskret genindlæs-knap til Street View + kompakt Vis nøgletal-knap – kun synlig når Street View er låst op */}
           {isPlayingView && isStreetViewUnlocked && !hasSubmittedCurrentRoomRound && (
-            <button
-              type="button"
-              onClick={() =>
-                setStageViewMode((m) =>
-                  m === 'streetview' ? 'aerial' : 'streetview'
-                )
-              }
-              title="Skift mellem Google Street View og luftfoto uden stednavne"
-              className="hidden items-center gap-1.5 rounded-lg border border-slate-800 bg-[#101829] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-white md:flex"
-            >
-              {stageViewMode === 'streetview' ? (
-                <>
-                  <Satellite className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Luftfoto</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Street View</span>
-                </>
-              )}
-            </button>
-          )}
+            <>
+              <button
+                type="button"
+                onClick={() => setStreetViewReloadKey((k) => k + 1)}
+                title="Genindlæs Street View-billedet (bevarer runde, gæt og rum)"
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#101829] px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-slate-300" />
+                <span className="hidden md:inline">Genindlæs Street View</span>
+              </button>
 
-          {isPlayingView && !hasSubmittedCurrentRoomRound && (
-            <button
-              type="button"
-              onClick={() => setIsEconomyPanelOpen((open) => !open)}
-              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-                isEconomyPanelOpen
-                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                  : 'border-slate-700 bg-[#101829] text-slate-200 hover:border-slate-600 hover:text-white'
-              }`}
-            >
-              <BarChart3 className="h-3.5 w-3.5" />
-              <span>{isEconomyPanelOpen ? 'Skjul økonomi' : 'Økonomi-panel'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setIsEconomyPanelOpen((open) => !open)}
+                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                  isEconomyPanelOpen
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : 'border-slate-700 bg-[#101829] text-slate-200 hover:border-slate-600 hover:text-white'
+                }`}
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                <span>{isEconomyPanelOpen ? 'Skjul nøgletal' : 'Vis nøgletal'}</span>
+              </button>
+            </>
           )}
 
           <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#101829] px-3 py-1.5">
@@ -1179,84 +1293,96 @@ export default function App() {
       {/* Spilskærm */}
       {isPlayingView && currentLocation && (
         <main className="h-full w-full pt-[56px]">
-          <StreetViewStage
-            location={currentLocation}
-            viewMode={stageViewMode}
-            isLocked={!isStreetViewUnlocked || hasSubmittedCurrentRoomRound}
-          />
-
-          {!hasSubmittedCurrentRoomRound && (
-            <EconomyPanel
+          {!isStreetViewUnlocked && !hasSubmittedCurrentRoomRound ? (
+            /* TRIN 1: Fuldskærms IØ-analyse (grafer + tjekliste / valg) før Street View åbnes */
+            <FullScreenAnalysisStage
+              key={`${currentLocation.id}-${activeRoundIndex}-${activeTopicId}`}
+              topicId={activeTopicId}
               summary={currentSummary}
-              isLoading={isLoadingData}
-              error={dataError}
-              isOpen={isEconomyPanelOpen}
-              onClose={() => setIsEconomyPanelOpen(false)}
-              unlockedHints={unlockedHints}
-              onUnlockHint={handleUnlockHint}
-            />
-          )}
-
-          {hasSubmittedCurrentRoomRound ? (
-            /* Elev har låst sit gæt (eller timeren udløb og låste automatisk) – venter på læreren */
-            <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#090D16]/70 px-4 pt-[56px] backdrop-blur-md">
-              <div
-                className={`w-full max-w-md rounded-2xl border bg-[#101829] p-7 text-center shadow-2xl ${
-                  didRoomRoundAutoLock ? 'border-amber-500/40' : 'border-emerald-500/35'
-                }`}
-              >
-                <div
-                  className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${
-                    didRoomRoundAutoLock
-                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                  }`}
-                >
-                  {didRoomRoundAutoLock ? (
-                    <Clock className="h-6 w-6" />
-                  ) : (
-                    <CheckCircle2 className="h-6 w-6" />
-                  )}
-                </div>
-                <h2 className="mt-4 text-xl font-extrabold text-white">
-                  {didRoomRoundAutoLock
-                    ? lockedGuessExists
-                      ? 'Tiden er udløbet – dit gæt er låst!'
-                      : 'Tiden er udløbet!'
-                    : 'Dit gæt er låst!'}
-                </h2>
-                <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                  {didRoomRoundAutoLock
-                    ? lockedGuessExists
-                      ? 'Din placering på kortet blev automatisk låst, da tiden løb ud. Venter på at din lærer viser facit og live scoreboard på tavlen.'
-                      : 'Du nåede ikke at sætte en nål på kortet, inden tiden løb ud. Venter på at din lærer viser facit og live scoreboard på tavlen.'
-                    : 'Venter på at resten af klassen bliver færdig, og at din lærer viser facit og live scoreboard på tavlen.'}
-                </p>
-                {isRoomPlayer && (
-                  <div className="mt-5 flex items-center justify-center gap-2 rounded-xl border border-slate-800 bg-[#090D16] px-4 py-2.5 font-mono text-xs text-slate-300 tabular-nums">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                    <span>
-                      {roomSnapshot.players.filter((p) => p.currentRoundSubmitted).length} /{' '}
-                      {roomSnapshot.players.length} har låst deres gæt
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : !isStreetViewUnlocked ? (
-            <AnalysisUnlockCard
-              key={`${currentLocation.id}-${activeRoundIndex}`}
               challenge={currentChallenge}
               isLoading={isLoadingData}
+              error={dataError}
+              timerSeconds={effectiveConfiguredTimer}
               onUnlocked={handleAnalysisUnlocked}
             />
           ) : (
-            <GuessMap
-              selectedGuess={selectedGuess}
-              onSelectGuess={setSelectedGuess}
-              onLockGuess={roomSubmittingGuess ? () => {} : handleLockGuess}
-              roundKey={`${currentLocation.id}-${activeRoundIndex}`}
-            />
+            /* TRIN 2: Ren fuldskærms Street View + dansk gætte-kort (+ valgfri Vis nøgletal skuffe) */
+            <>
+              <StreetViewStage
+                location={currentLocation}
+                isLocked={hasSubmittedCurrentRoomRound}
+                reloadKey={streetViewReloadKey}
+                onReload={() => setStreetViewReloadKey((k) => k + 1)}
+              />
+
+              {!hasSubmittedCurrentRoomRound && (
+                <EconomyPanel
+                  topicId={activeTopicId}
+                  summary={currentSummary}
+                  isLoading={isLoadingData}
+                  error={dataError}
+                  isOpen={isEconomyPanelOpen}
+                  onClose={() => setIsEconomyPanelOpen(false)}
+                  unlockedHints={unlockedHints}
+                  onUnlockHint={handleUnlockHint}
+                />
+              )}
+
+              {hasSubmittedCurrentRoomRound ? (
+                /* Elev har låst sit gæt (eller den individuelle timer udløb og låste automatisk) */
+                <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#090D16]/70 px-4 pt-[56px] backdrop-blur-md">
+                  <div
+                    className={`w-full max-w-md rounded-2xl border bg-[#101829] p-7 text-center shadow-2xl ${
+                      didRoomRoundAutoLock ? 'border-amber-500/40' : 'border-emerald-500/35'
+                    }`}
+                  >
+                    <div
+                      className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${
+                        didRoomRoundAutoLock
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                          : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
+                      {didRoomRoundAutoLock ? (
+                        <Clock className="h-6 w-6" />
+                      ) : (
+                        <CheckCircle2 className="h-6 w-6" />
+                      )}
+                    </div>
+                    <h2 className="mt-4 text-xl font-extrabold text-white">
+                      {didRoomRoundAutoLock
+                        ? lockedGuessExists
+                          ? 'Tiden er udløbet – dit gæt er låst!'
+                          : 'Tiden er udløbet!'
+                        : 'Dit gæt er låst!'}
+                    </h2>
+                    <p className="mt-2 text-xs leading-relaxed text-slate-300">
+                      {didRoomRoundAutoLock
+                        ? lockedGuessExists
+                          ? 'Din placering på kortet blev automatisk låst, da din Street View-tid løb ud. Venter på at din lærer viser facit og live scoreboard på tavlen.'
+                          : 'Du nåede ikke at sætte en nål på kortet, inden din Street View-tid løb ud. Venter på at din lærer viser facit og live scoreboard på tavlen.'
+                        : 'Venter på at resten af klassen bliver færdig, og at din lærer viser facit og live scoreboard på tavlen.'}
+                    </p>
+                    {isRoomPlayer && (
+                      <div className="mt-5 flex items-center justify-center gap-2 rounded-xl border border-slate-800 bg-[#090D16] px-4 py-2.5 font-mono text-xs text-slate-300 tabular-nums">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                        <span>
+                          {roomSnapshot.players.filter((p) => p.currentRoundSubmitted).length} /{' '}
+                          {roomSnapshot.players.length} har låst deres gæt
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <GuessMap
+                  selectedGuess={selectedGuess}
+                  onSelectGuess={setSelectedGuess}
+                  onLockGuess={roomSubmittingGuess ? () => {} : handleLockGuess}
+                  roundKey={`${currentLocation.id}-${activeRoundIndex}`}
+                />
+              )}
+            </>
           )}
         </main>
       )}
@@ -1264,6 +1390,7 @@ export default function App() {
       {/* Resultatskærm efter hver runde */}
       {isResultView && displayResult && (
         <RoundResult
+          topicId={activeTopicId}
           result={displayResult}
           denmarkSummary={denmarkSummary}
           totalRounds={totalRoundsCount}

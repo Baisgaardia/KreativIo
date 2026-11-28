@@ -1,3 +1,5 @@
+import type { CurriculumTopicId } from '../src/config/curriculumTopics';
+
 export type RoomPhase = 'lobby' | 'playing' | 'reveal' | 'finished';
 
 export interface RoomRoundResult {
@@ -25,6 +27,9 @@ export interface PublicPlayerSnapshot {
   avgDistanceKm: number | null;
   /** Fremdrift for den aktuelle runde */
   currentRoundUnlocked: boolean;
+  currentRoundUnlockedAt: number | null;
+  /** Individuel deadline (epoch ms), som først starter når spilleren har låst Street View op */
+  currentRoundEndsAt: number | null;
   currentRoundAnalysisAttempts: number;
   currentRoundAnalysisScore: number;
   currentRoundSubmitted: boolean;
@@ -37,6 +42,7 @@ export interface PublicPlayerSnapshot {
 export interface PublicRoomSnapshot {
   roomCode: string;
   packName: string;
+  topicId: CurriculumTopicId;
   phase: RoomPhase;
   roundIndex: number;
   totalRounds: number;

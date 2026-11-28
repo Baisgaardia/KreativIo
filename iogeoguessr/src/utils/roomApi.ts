@@ -3,6 +3,7 @@ import type {
   JoinRoomResponse,
   PublicRoomSnapshot,
 } from '../../shared/roomTypes';
+import type { CurriculumTopicId } from '../config/curriculumTopics';
 
 const API_ENDPOINT = '/api/room';
 
@@ -31,6 +32,7 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
 
 export async function createRoom(params: {
   packName: string;
+  topicId: CurriculumTopicId;
   locationIds: string[];
   timerSeconds: number;
 }): Promise<CreateRoomResponse> {
@@ -40,6 +42,7 @@ export async function createRoom(params: {
     body: JSON.stringify({
       action: 'create_room',
       packName: params.packName,
+      topicId: params.topicId,
       locationIds: params.locationIds,
       timerSeconds: params.timerSeconds,
     }),

@@ -4,6 +4,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -25,19 +26,29 @@ import {
   MessageSquareQuote,
   Trophy,
 } from 'lucide-react';
+import {
+  CurriculumTopicId,
+  EconomicMetricKey,
+  getCurriculumTopic,
+  getMetricSpec,
+} from '../config/curriculumTopics';
 import { GameLocation } from '../config/locations';
 import {
   getCountryNameDa,
   getCurrencyRegimeLabel,
   OECD_SOURCE_CITATION,
 } from '../data/oecdTranslations';
+import { getDetectedImbalancesForTopic } from '../utils/bonusQuestion';
 import { Coordinates, formatDistanceKm, formatPoints } from '../utils/geo';
 import { addDanishMapTileLayer, DANISH_ZOOM_CONTROL_OPTIONS } from '../utils/mapTiles';
 import {
   buildFactualEconomicSummary,
+  buildTopicReflectionQuestion,
   CountryEconomicSummary,
   formatDaNumber,
+  formatMetricValue,
   formatSignedDaNumber,
+  getDisplayedMetric2025,
 } from '../utils/oecdData';
 import { EconomyPanel, HintGroupId } from './EconomyPanel';
 
@@ -63,6 +74,7 @@ export interface RoundResultRoomInfo {
 }
 
 interface RoundResultProps {
+  topicId: CurriculumTopicId;
   result: RoundResultRecord;
   denmarkSummary: CountryEconomicSummary | null;
   totalRounds: number;
@@ -71,8 +83,6 @@ interface RoundResultProps {
   onNext: () => void;
   roomInfo?: RoundResultRoomInfo | null;
 }
-
-type CompareMetricKey = 'cpidr' | 'ulcdr' | 'pdty';
 
 function createPinIcon(color: string, glowColor: string, label: string): L.DivIcon {
   return L.divIcon({
@@ -108,6 +118,7 @@ function createPinIcon(color: string, glowColor: string, label: string): L.DivIc
 }
 
 export function RoundResult({
+  topicId,
   result,
   denmarkSummary,
   totalRounds,
@@ -116,10 +127,17 @@ export function RoundResult({
   onNext,
   roomInfo = null,
 }: RoundResultProps) {
+  const topic = useMemo(() => getCurriculumTopic(topicId), [topicId]);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const [showChartsOverlay, setShowChartsOverlay] = useState(false);
   const [compareDenmark, setCompareDenmark] = useState(false);
-  const [compareMetric, setCompareMetric] = useState<CompareMetricKey>('cpidr');
+  const [compareMetric, setCompareMetric] = useState<EconomicMetricKey>(
+    topic.defaultCompareKey
+  );
+
+  useEffect(() => {
+    setCompareMetric(topic.defaultCompareKey);
+  }, [topic.defaultCompareKey]);
 
   const countryNameDa = getCountryNameDa(result.location.countryCode);
   const currencyRegime = getCurrencyRegimeLabel(result.location.countryCode);
@@ -132,8 +150,20 @@ export function RoundResult({
   const scorePercent = Math.min(100, Math.round((result.score / maxRoundScore) * 100));
 
   const factualSummary = result.summary
-    ? buildFactualEconomicSummary(countryNameDa, result.summary)
+    ? buildFactualEconomicSummary(countryNameDa, result.summary, topicId)
     : `Nøgletal for ${countryNameDa} blev hentet fra OECD-datasættet.`;
+
+  const reflectionQuestion = buildTopicReflectionQuestion(
+    topicId,
+    countryNameDa,
+    result.location.reflectionQuestion,
+    result.summary
+  );
+
+  const detectedImbalances = useMemo(() => {
+    if (!result.summary || topic.mode !== 'multi') return [];
+    return getDetectedImbalancesForTopic(topicId, result.summary);
+  }, [result.summary, topic.mode, topicId]);
 
   useEffect(() => {
     if (!mapContainerRef.current) return;
@@ -188,11 +218,13 @@ export function RoundResult({
     };
   }, [countryNameDa, result.guess, result.location.lat, result.location.lng]);
 
+  const compareSpec = getMetricSpec(compareMetric);
+
   const compareSeries = useMemo(() => {
     if (!result.summary || !denmarkSummary) return [];
     const dkByYear = new Map(denmarkSummary.series.map((p) => [p.year, p]));
     return result.summary.series
-      .filter((p) => p.year >= 2005 && p.year <= 2025)
+      .filter((p) => p.year >= topic.yearMin && p.year <= topic.yearMax)
       .map((p) => {
         const dk = dkByYear.get(p.year);
         return {
@@ -201,20 +233,11 @@ export function RoundResult({
           dkVal: dk ? dk[compareMetric] : null,
         };
       });
-  }, [result.summary, denmarkSummary, compareMetric]);
+  }, [result.summary, denmarkSummary, compareMetric, topic.yearMin, topic.yearMax]);
 
   const pdtySnap = result.summary?.pdty;
   const ulcdrSnap = result.summary?.ulcdr;
   const cpidrSnap = result.summary?.cpidr;
-
-  const compareDecimals = compareMetric === 'pdty' ? 2 : 1;
-  const compareRefLine = compareMetric === 'pdty' ? 1 : 100;
-  const compareColor =
-    compareMetric === 'pdty'
-      ? '#38BDF8'
-      : compareMetric === 'ulcdr'
-        ? '#F59E0B'
-        : '#34D399';
 
   return (
     <div className="flex h-full flex-col bg-[#090D16] pt-[56px]">
@@ -313,12 +336,12 @@ export function RoundResult({
                   <GraduationCap className="h-4 w-4 shrink-0 text-sky-400" />
                 )}
                 <span>
-                  <strong>IØ-sammenhæng:</strong>{' '}
+                  <strong>IØ-analyse ({topic.shortNameDa}):</strong>{' '}
                   {result.analysisAttempts > 0
                     ? `Løst på ${result.analysisAttempts}. forsøg (+${formatPoints(
                         result.analysisScore
                       )} pt)`
-                    : 'Ikke løst inden tidsudløb (0 pt)'}
+                    : 'Ikke løst (0 pt)'}
                 </span>
               </div>
 
@@ -373,7 +396,11 @@ export function RoundResult({
                   className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:text-white"
                 >
                   <BarChart3 className="h-3.5 w-3.5 text-sky-400" />
-                  <span>{showChartsOverlay ? 'Skjul alle grafer' : 'Alle 3 grafer'}</span>
+                  <span>
+                    {showChartsOverlay
+                      ? 'Skjul nøgletal'
+                      : `Alle ${topic.charts.length} grafer`}
+                  </span>
                 </button>
               </div>
             </div>
@@ -383,55 +410,58 @@ export function RoundResult({
               <span className="font-medium text-slate-100">{currencyRegime}</span>
             </div>
 
-            {/* Indbygget Danmark-sammenligning */}
+            {/* Indbygget Danmark-sammenligning tilpasset aktivt kernestofområde */}
             {compareDenmark && canCompareDenmark && denmarkSummary && (
               <div className="mt-4 rounded-xl border border-emerald-500/30 bg-[#0B1120] p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-bold text-white">
-                      {countryNameDa} vs. Danmark (2005–2025)
+                      {countryNameDa} vs. Danmark ({topic.periodLabel})
                     </h3>
                     <p className="text-[11px] text-slate-400">
                       Fuldt optrukket: {countryNameDa} · Stiplet hvid: Danmark
                     </p>
                   </div>
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5">
-                    {(
-                      [
-                        { id: 'cpidr', label: 'Priskonkurrence' },
-                        { id: 'ulcdr', label: 'Lønomkostninger' },
-                        { id: 'pdty', label: 'Produktivitet' },
-                      ] as const
-                    ).map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setCompareMetric(tab.id)}
-                        className={`rounded-md px-2 py-1 text-[10.5px] font-semibold transition ${
-                          compareMetric === tab.id
-                            ? 'bg-slate-700 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
                 </div>
 
-                <div className="mt-2.5 h-[155px] w-full">
+                <div className="mt-2 flex flex-wrap gap-1 rounded-lg bg-slate-900 p-1">
+                  {topic.charts.map((chart) => (
+                    <button
+                      key={chart.key}
+                      type="button"
+                      onClick={() => setCompareMetric(chart.key)}
+                      className={`rounded-md px-2 py-1 text-[10.5px] font-semibold transition ${
+                        compareMetric === chart.key
+                          ? 'bg-slate-700 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {chart.shortTitleDa}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mt-2.5 h-[160px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart
                       data={compareSeries}
                       margin={{ top: 6, right: 10, left: -16, bottom: 2 }}
                     >
                       <CartesianGrid stroke="#1E293B" strokeDasharray="3 3" vertical={false} />
+                      {compareSpec.referenceBand && (
+                        <ReferenceArea
+                          y1={compareSpec.referenceBand.y1}
+                          y2={compareSpec.referenceBand.y2}
+                          fill={compareSpec.referenceBand.fill}
+                          fillOpacity={0.13}
+                        />
+                      )}
                       <XAxis
                         dataKey="year"
                         tick={{ fill: '#94A3B8', fontSize: 10, fontFamily: 'JetBrains Mono' }}
                         axisLine={{ stroke: '#334155' }}
                         tickLine={false}
-                        minTickGap={22}
+                        minTickGap={16}
                       />
                       <YAxis
                         domain={['auto', 'auto']}
@@ -439,20 +469,23 @@ export function RoundResult({
                         axisLine={false}
                         tickLine={false}
                         tickFormatter={(v: number) =>
-                          compareDecimals === 2
-                            ? v.toFixed(2).replace('.', ',')
+                          compareSpec.decimals === 2 && Math.abs(v) < 20
+                            ? formatDaNumber(v, 1)
                             : Math.round(v).toString()
                         }
                       />
-                      <ReferenceLine
-                        y={compareRefLine}
-                        stroke="#475569"
-                        strokeDasharray="4 4"
-                      />
+                      {compareSpec.referenceLines.map((rl) => (
+                        <ReferenceLine
+                          key={rl.y}
+                          y={rl.y}
+                          stroke={rl.color}
+                          strokeDasharray="4 4"
+                        />
+                      ))}
                       <Tooltip
                         formatter={(value: unknown, name?: string | number) => [
                           typeof value === 'number'
-                            ? formatDaNumber(value, compareDecimals)
+                            ? formatMetricValue(compareSpec.key, value)
                             : '–',
                           String(name ?? ''),
                         ]}
@@ -467,7 +500,7 @@ export function RoundResult({
                         type="monotone"
                         dataKey="countryVal"
                         name={countryNameDa}
-                        stroke={compareColor}
+                        stroke={compareSpec.color}
                         strokeWidth={2.25}
                         dot={false}
                         connectNulls={false}
@@ -488,77 +521,96 @@ export function RoundResult({
                   </ResponsiveContainer>
                 </div>
 
-                {/* Kompakt 2025-sammenligningstabel */}
-                <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-slate-800 pt-2.5 font-mono text-[10.5px] tabular-nums">
-                  <div>
-                    <span className="text-slate-400">Produktivitet: </span>
-                    <span className="font-semibold text-sky-300">
-                      {formatDaNumber(pdtySnap?.latestValue ?? null, 2)}
-                    </span>
-                    <span className="text-slate-500">
-                      {' '}
-                      (DK {formatDaNumber(denmarkSummary.pdty.latestValue, 2)})
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Lønomk.: </span>
-                    <span className="font-semibold text-amber-300">
-                      {formatDaNumber(ulcdrSnap?.latestValue ?? null, 1)}
-                    </span>
-                    <span className="text-slate-500">
-                      {' '}
-                      (DK {formatDaNumber(denmarkSummary.ulcdr.latestValue, 1)})
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Priskonk.: </span>
-                    <span className="font-semibold text-emerald-300">
-                      {formatDaNumber(cpidrSnap?.latestValue ?? null, 1)}
-                    </span>
-                    <span className="text-slate-500">
-                      {' '}
-                      (DK {formatDaNumber(denmarkSummary.cpidr.latestValue, 1)})
+                {/* Kompakt 2025-sammenligning med DK for det valgte nøgletal */}
+                {result.summary && (
+                  <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2 font-mono text-[11px] tabular-nums">
+                    <span className="text-slate-400">2025 · {compareSpec.shortTitleDa}</span>
+                    <span>
+                      <strong style={{ color: compareSpec.color }}>
+                        {formatMetricValue(
+                          compareSpec.key,
+                          getDisplayedMetric2025(result.summary, compareSpec.key)
+                        )}
+                      </strong>
+                      <span className="text-slate-500">
+                        {' '}
+                        (DK{' '}
+                        {formatMetricValue(
+                          compareSpec.key,
+                          getDisplayedMetric2025(denmarkSummary, compareSpec.key)
+                        )}
+                        )
+                      </span>
                     </span>
                   </div>
-                </div>
+                )}
               </div>
             )}
 
-            {/* 3 faktiske nøgletal fra JSON */}
-            <div className="mt-4 grid grid-cols-3 gap-2.5">
-              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
-                <p className="text-[11px] font-medium text-sky-300">Produktivitet</p>
-                <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
-                  {formatDaNumber(pdtySnap?.latestValue ?? null, 2)}
-                </p>
-                <p className="mt-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
-                  {pdtySnap?.referenceYear ?? '–'}→{pdtySnap?.latestYear ?? '–'}:{' '}
-                  {formatSignedDaNumber(pdtySnap?.percentChange ?? null, 1)} %
-                </p>
-              </div>
+            {/* Faktiske nøgletal fra JSON tilpasset kernestofområdet */}
+            {topicId === 'competitiveness' ? (
+              <div className="mt-4 grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
+                  <p className="text-[11px] font-medium text-sky-300">Produktivitet</p>
+                  <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
+                    {formatDaNumber(pdtySnap?.latestValue ?? null, 2)}
+                  </p>
+                  <p className="mt-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
+                    {pdtySnap?.referenceYear ?? '–'}→{pdtySnap?.latestYear ?? '–'}:{' '}
+                    {formatSignedDaNumber(pdtySnap?.percentChange ?? null, 1)} %
+                  </p>
+                </div>
 
-              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
-                <p className="text-[11px] font-medium text-amber-300">Lønomkostninger</p>
-                <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
-                  {formatDaNumber(ulcdrSnap?.latestValue ?? null, 1)}
-                </p>
-                <p className="mt-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
-                  {ulcdrSnap?.referenceYear ?? '–'}→{ulcdrSnap?.latestYear ?? '–'}:{' '}
-                  {formatSignedDaNumber(ulcdrSnap?.change ?? null, 1)} pt
-                </p>
-              </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
+                  <p className="text-[11px] font-medium text-amber-300">Lønomkostninger</p>
+                  <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
+                    {formatDaNumber(ulcdrSnap?.latestValue ?? null, 1)}
+                  </p>
+                  <p className="mt-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
+                    {ulcdrSnap?.referenceYear ?? '–'}→{ulcdrSnap?.latestYear ?? '–'}:{' '}
+                    {formatSignedDaNumber(ulcdrSnap?.change ?? null, 1)} pt
+                  </p>
+                </div>
 
-              <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
-                <p className="text-[11px] font-medium text-emerald-300">Priskonkurrence</p>
-                <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
-                  {formatDaNumber(cpidrSnap?.latestValue ?? null, 1)}
-                </p>
-                <p className="mt-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
-                  {cpidrSnap?.referenceYear ?? '–'}→{cpidrSnap?.latestYear ?? '–'}:{' '}
-                  {formatSignedDaNumber(cpidrSnap?.change ?? null, 1)} pt
-                </p>
+                <div className="rounded-xl border border-slate-800 bg-[#0B1120] p-3">
+                  <p className="text-[11px] font-medium text-emerald-300">Priskonkurrence</p>
+                  <p className="mt-1 font-mono text-lg font-bold text-white tabular-nums">
+                    {formatDaNumber(cpidrSnap?.latestValue ?? null, 1)}
+                  </p>
+                  <p className="mt-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
+                    {cpidrSnap?.referenceYear ?? '–'}→{cpidrSnap?.latestYear ?? '–'}:{' '}
+                    {formatSignedDaNumber(cpidrSnap?.change ?? null, 1)} pt
+                  </p>
+                </div>
               </div>
-            </div>
+            ) : (
+              result.summary && (
+                <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  {topic.charts.map((spec) => {
+                    const val = getDisplayedMetric2025(result.summary!, spec.key);
+                    return (
+                      <div
+                        key={spec.key}
+                        className="rounded-xl border border-slate-800 bg-[#0B1120] p-3"
+                      >
+                        <p
+                          className="truncate text-[11px] font-medium"
+                          style={{ color: spec.color }}
+                        >
+                          {spec.shortTitleDa}
+                        </p>
+                        <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
+                          {val !== null ? formatMetricValue(spec.key, val) : 'Mangler'}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[10px] text-slate-500">
+                          2025-tal
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            )}
           </section>
 
           {/* IØ-refleksionsboks */}
@@ -567,7 +619,7 @@ export function RoundResult({
               <div className="flex items-center gap-2">
                 <BookOpen className="h-4 w-4 text-emerald-400" />
                 <h3 className="text-sm font-bold tracking-tight text-white">
-                  IØ-refleksionsboks · Makroøkonomisk opsummering
+                  IØ-refleksionsboks · {topic.nameDa}
                 </h3>
               </div>
 
@@ -575,20 +627,35 @@ export function RoundResult({
                 {factualSummary}
               </p>
 
+              {detectedImbalances.length > 0 && (
+                <div className="mt-3.5 rounded-xl border border-emerald-500/25 bg-[#09121D] p-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                    Påviste 2025-forhold i {countryNameDa}
+                  </p>
+                  <ul className="mt-1.5 space-y-1 text-xs text-slate-200">
+                    {detectedImbalances.map((item) => (
+                      <li key={item.id} className="flex items-start gap-2">
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        <span>{item.title}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="mt-4 rounded-xl border border-amber-400/25 bg-amber-500/8 p-4">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
                   <MessageSquareQuote className="h-4 w-4" />
                   <span>Refleksionsspørgsmål til makkerparret</span>
                 </div>
                 <p className="mt-2 text-[14px] font-medium leading-snug text-amber-50">
-                  {result.location.reflectionQuestion}
+                  {reflectionQuestion}
                 </p>
               </div>
             </div>
 
             <p className="mt-3 text-[11px] text-slate-500">
-              Datagrundlag: {OECD_SOURCE_CITATION} · Basisår 2021 (Produktivitet = 1,00;
-              Lønomkostninger & Priskonkurrence = 100)
+              Datagrundlag: {OECD_SOURCE_CITATION} · Periode {topic.periodLabel}
             </p>
           </section>
 
@@ -634,8 +701,9 @@ export function RoundResult({
         </div>
       </div>
 
-      {/* Mulighed for at genåbne alle 3 grafer (inkl. DK-sammenligning) på resultatskærmen */}
+      {/* Mulighed for at genåbne alle grafer (inkl. DK-sammenligning) på resultatskærmen */}
       <EconomyPanel
+        topicId={topicId}
         summary={result.summary}
         comparisonSummary={compareDenmark ? denmarkSummary : null}
         comparisonLabel="Danmark"

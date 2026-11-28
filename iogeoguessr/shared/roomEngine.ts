@@ -9,6 +9,10 @@ import {
   getAnalysisPointsForAttempt,
   HINT_COST_POINTS,
 } from '../src/utils/bonusQuestion';
+import {
+  CurriculumTopicId,
+  isCurriculumTopicId,
+} from '../src/config/curriculumTopics';
 import type {
   PublicPlayerSnapshot,
   PublicRoomSnapshot,
@@ -27,6 +31,7 @@ interface StoredRoomState {
   roomCode: string;
   hostToken: string;
   packName: string;
+  topicId?: CurriculumTopicId;
   phase: RoomPhase;
   roundIndex: number;
   locationIds: string[];
@@ -43,7 +48,10 @@ interface StoredPlayerState {
   playerToken: string;
   name: string;
   joinedAt: number;
-  unlockedRounds: Record<string, { attempts: number; analysisScore: number; unlockedAt: number }>;
+  unlockedRounds: Record<
+    string,
+    { attempts: number; analysisScore: number; unlockedAt: number; endsAt: number | null }
+  >;
   rounds: Record<string, RoomRoundResult>;
 }
 
@@ -203,6 +211,9 @@ function summarizePlayer(
     firstTryCount,
     avgDistanceKm,
     currentRoundUnlocked: Boolean(unlocked || currentResult),
+    currentRoundUnlockedAt: unlocked?.unlockedAt ?? null,
+    currentRoundEndsAt:
+      room.phase === 'playing' && !currentResult ? (unlocked?.endsAt ?? null) : null,
     currentRoundAnalysisAttempts:
       currentResult?.analysisAttempts ?? unlocked?.attempts ?? 0,
     currentRoundAnalysisScore:
@@ -261,6 +272,7 @@ async function buildSnapshot(
   return {
     roomCode: room.roomCode,
     packName: room.packName,
+    topicId: room.topicId && isCurriculumTopicId(room.topicId) ? room.topicId : 'competitiveness',
     phase: room.phase,
     roundIndex: room.roundIndex,
     totalRounds: room.locationIds.length,
@@ -361,6 +373,9 @@ export async function handleRoomRequest(params: {
     const rawTimer = typeof payload.timerSeconds === 'number' ? payload.timerSeconds : 0;
     const timerSeconds = ALLOWED_TIMERS.has(rawTimer) ? rawTimer : 0;
     const packName = sanitizePackName(payload.packName);
+    const topicId: CurriculumTopicId = isCurriculumTopicId(payload.topicId)
+      ? payload.topicId
+      : 'competitiveness';
 
     let roomCode = '';
     for (let attempt = 0; attempt < 12; attempt++) {
@@ -387,6 +402,7 @@ export async function handleRoomRequest(params: {
       roomCode,
       hostToken,
       packName,
+      topicId,
       phase: 'lobby',
       roundIndex: 0,
       locationIds: validIds,
@@ -491,7 +507,8 @@ export async function handleRoomRequest(params: {
       room.phase = 'playing';
       room.roundIndex = 0;
       room.roundStartedAt = now;
-      room.roundEndsAt = room.timerSeconds > 0 ? now + room.timerSeconds * 1000 : null;
+      // Individuel timer starter først når den enkelte elev/gruppe låser Street View op
+      room.roundEndsAt = null;
       room.updatedAt = now;
       await store.setJson(stateKey(roomCode), room);
       const snapshot = await buildSnapshot(store, room, 'host');
@@ -552,7 +569,8 @@ export async function handleRoomRequest(params: {
         room.roundIndex += 1;
         room.phase = 'playing';
         room.roundStartedAt = now;
-        room.roundEndsAt = room.timerSeconds > 0 ? now + room.timerSeconds * 1000 : null;
+        // Individuel timer starter først efter oplåst IØ-analyse for hver deltager
+        room.roundEndsAt = null;
         room.updatedAt = now;
       }
       await store.setJson(stateKey(roomCode), room);
@@ -588,10 +606,6 @@ export async function handleRoomRequest(params: {
     const rKey = String(roundIndex);
 
     if (action === 'player_unlock_analysis') {
-      if (room.roundEndsAt !== null && Date.now() > room.roundEndsAt + 1500) {
-        const snapshot = await buildSnapshot(store, room, 'player', playerId);
-        return { status: 200, body: { snapshot, stale: true } };
-      }
       // Idempotent: overskriv ikke hvis allerede låst op i denne runde
       if (!player.unlockedRounds[rKey]) {
         const rawAttempts =
@@ -600,10 +614,14 @@ export async function handleRoomRequest(params: {
             : 1;
         const clampedAttempts = Math.max(1, Math.min(4, rawAttempts));
         const analysisScore = getAnalysisPointsForAttempt(clampedAttempts);
+        const unlockedAt = Date.now();
+        const endsAt =
+          room.timerSeconds > 0 ? unlockedAt + room.timerSeconds * 1000 : null;
         player.unlockedRounds[rKey] = {
           attempts: clampedAttempts,
           analysisScore,
-          unlockedAt: Date.now(),
+          unlockedAt,
+          endsAt,
         };
         await store.setJson(playerKey(roomCode, playerId), player);
       }
@@ -624,8 +642,10 @@ export async function handleRoomRequest(params: {
           room.spotIndices?.[roundIndex] ?? 0
         );
 
+        const unlocked = player.unlockedRounds[rKey];
+        const playerDeadline = unlocked?.endsAt ?? room.roundEndsAt;
         const isPastGraceDeadline =
-          room.roundEndsAt !== null && Date.now() > room.roundEndsAt + AUTO_LOCK_GRACE_MS;
+          playerDeadline !== null && Date.now() > playerDeadline + AUTO_LOCK_GRACE_MS;
 
         let validatedGuess: { lat: number; lng: number } | null = null;
         if (!isPastGraceDeadline && payload.guess && typeof payload.guess === 'object') {
@@ -652,7 +672,6 @@ export async function handleRoomRequest(params: {
         const hintsUsedCount = Math.max(0, Math.min(3, rawHints));
         const hintPenalty = hintsUsedCount * HINT_COST_POINTS;
 
-        const unlocked = player.unlockedRounds[rKey];
         const analysisAttempts = unlocked?.attempts ?? 0;
         const analysisScore = unlocked?.analysisScore ?? 0;
 

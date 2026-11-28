@@ -10,9 +10,18 @@ import {
   RotateCcw,
   Trophy,
 } from 'lucide-react';
+import {
+  CurriculumTopicId,
+  getCurriculumTopic,
+} from '../config/curriculumTopics';
 import { getCountryNameDa, OECD_SOURCE_CITATION } from '../data/oecdTranslations';
 import { formatDistanceKm, formatPoints } from '../utils/geo';
-import { formatDaNumber, formatSignedDaNumber } from '../utils/oecdData';
+import {
+  formatDaNumber,
+  formatMetricValue,
+  formatSignedDaNumber,
+  getDisplayedMetric2025,
+} from '../utils/oecdData';
 import { ANALYSIS_MAX_POINTS } from '../utils/bonusQuestion';
 import type { PublicPlayerSnapshot } from '../../shared/roomTypes';
 import { RoundResultRecord } from './RoundResult';
@@ -24,6 +33,7 @@ interface EndScreenRoomLeaderboard {
 }
 
 interface EndScreenProps {
+  topicId: CurriculumTopicId;
   results: RoundResultRecord[];
   activeClassCode: string;
   onPlayAgain: () => void;
@@ -31,14 +41,15 @@ interface EndScreenProps {
   roomLeaderboard?: EndScreenRoomLeaderboard | null;
 }
 
-function getPerformanceHeadline(ratio: number): string {
+function getPerformanceHeadline(ratio: number, topicNameDa: string): string {
   if (ratio >= 0.85) return 'Suveræn makroøkonomisk og geografisk træfsikkerhed';
-  if (ratio >= 0.65) return 'Stærk analyse af både kort og priskonkurrenceevne';
+  if (ratio >= 0.65) return `Stærk analyse af både kort og ${topicNameDa.toLowerCase()}`;
   if (ratio >= 0.45) return 'Godt overblik over OECD-landenes profiler';
-  return 'God opvarmning – prøv en runde mere og aflæs kurverne tættere';
+  return 'God opvarmning – prøv en runde mere og aflæs nøgletallene tættere';
 }
 
 export function EndScreen({
+  topicId,
   results,
   activeClassCode,
   onPlayAgain,
@@ -46,6 +57,7 @@ export function EndScreen({
   roomLeaderboard = null,
 }: EndScreenProps) {
   const [copiedResult, setCopiedResult] = useState(false);
+  const topic = getCurriculumTopic(topicId);
 
   const totalScore = results.reduce((sum, r) => sum + r.score, 0);
   const totalGeoScore = results.reduce((sum, r) => sum + r.geoScore, 0);
@@ -66,7 +78,7 @@ export function EndScreen({
 
   const handleCopySummary = async () => {
     const codePart = activeClassCode ? ` [${activeClassCode}]` : '';
-    const text = `OECD GeoGuessr${codePart}: ${formatPoints(totalScore)} / ${formatPoints(
+    const text = `OECD GeoGuessr · ${topic.nameDa}${codePart}: ${formatPoints(totalScore)} / ${formatPoints(
       maxScore
     )} point (Kort ${formatPoints(totalGeoScore)}, IØ-analyse ${formatPoints(
       totalAnalysisScore
@@ -89,9 +101,9 @@ export function EndScreen({
         <section className="rounded-2xl border border-slate-800 bg-[#101829] p-6 sm:p-8">
           <div className="flex flex-wrap items-start justify-between gap-6">
             <div>
-              <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.15em] text-emerald-400">
+              <p className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.15em] text-emerald-400">
                 <Trophy className="h-4 w-4" />
-                <span>Spil afsluttet · {results.length} runder</span>
+                <span>Spil afsluttet · {topic.nameDa} · {results.length} runder</span>
                 {activeClassCode && (
                   <>
                     <span className="text-slate-600">·</span>
@@ -103,7 +115,7 @@ export function EndScreen({
                 )}
               </p>
               <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-                {getPerformanceHeadline(ratio)}
+                {getPerformanceHeadline(ratio, topic.nameDa)}
               </h1>
               <p className="mt-2 text-sm text-slate-400">
                 Gennemsnitlig afstand:{' '}
@@ -253,8 +265,27 @@ export function EndScreen({
                   <th className="px-4 py-3 text-right font-semibold">Afstand</th>
                   <th className="px-4 py-3 text-center font-semibold">IØ-analyse</th>
                   <th className="px-4 py-3 text-right font-semibold">Point</th>
-                  <th className="px-4 py-3 text-right font-semibold">Lønomk. (2015→25)</th>
-                  <th className="px-4 py-3 text-right font-semibold">Priskonk. (2015→25)</th>
+                  {topicId === 'competitiveness' ? (
+                    <>
+                      <th className="px-4 py-3 text-right font-semibold">Lønomk. (2015→25)</th>
+                      <th className="px-4 py-3 text-right font-semibold">Priskonk. (2015→25)</th>
+                    </>
+                  ) : topicId === 'imbalances' ? (
+                    <>
+                      <th className="px-4 py-3 text-right font-semibold">BNP-vækst (2025)</th>
+                      <th className="px-4 py-3 text-right font-semibold">Off. gæld (2025)</th>
+                    </>
+                  ) : topicId === 'labor_market' ? (
+                    <>
+                      <th className="px-4 py-3 text-right font-semibold">Ledighed (2025)</th>
+                      <th className="px-4 py-3 text-right font-semibold">Priskonk. (2025)</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="px-4 py-3 text-right font-semibold">Inflation (2025)</th>
+                      <th className="px-4 py-3 text-right font-semibold">Kerneinfl. (2025)</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -304,30 +335,73 @@ export function EndScreen({
                       <td className="px-4 py-3.5 text-right font-mono font-bold text-emerald-400 tabular-nums">
                         {formatPoints(r.score)}
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono text-xs text-amber-300 tabular-nums">
-                        {ulc?.latestValue != null ? (
-                          <>
-                            {formatDaNumber(ulc.latestValue, 1)}{' '}
-                            <span className="text-slate-400">
-                              ({formatSignedDaNumber(ulc.change, 1)})
-                            </span>
-                          </>
-                        ) : (
-                          '–'
-                        )}
-                      </td>
-                      <td className="px-4 py-3.5 text-right font-mono text-xs text-emerald-300 tabular-nums">
-                        {cpi?.latestValue != null ? (
-                          <>
-                            {formatDaNumber(cpi.latestValue, 1)}{' '}
-                            <span className="text-slate-400">
-                              ({formatSignedDaNumber(cpi.change, 1)})
-                            </span>
-                          </>
-                        ) : (
-                          '–'
-                        )}
-                      </td>
+                      {topicId === 'competitiveness' ? (
+                        <>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-amber-300 tabular-nums">
+                            {ulc?.latestValue != null ? (
+                              <>
+                                {formatDaNumber(ulc.latestValue, 1)}{' '}
+                                <span className="text-slate-400">
+                                  ({formatSignedDaNumber(ulc.change, 1)})
+                                </span>
+                              </>
+                            ) : (
+                              '–'
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-emerald-300 tabular-nums">
+                            {cpi?.latestValue != null ? (
+                              <>
+                                {formatDaNumber(cpi.latestValue, 1)}{' '}
+                                <span className="text-slate-400">
+                                  ({formatSignedDaNumber(cpi.change, 1)})
+                                </span>
+                              </>
+                            ) : (
+                              '–'
+                            )}
+                          </td>
+                        </>
+                      ) : topicId === 'imbalances' ? (
+                        <>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-sky-300 tabular-nums">
+                            {r.summary
+                              ? formatMetricValue('gdp', getDisplayedMetric2025(r.summary, 'gdp'))
+                              : '–'}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-rose-300 tabular-nums">
+                            {r.summary
+                              ? formatMetricValue('debt', getDisplayedMetric2025(r.summary, 'debt'))
+                              : '–'}
+                          </td>
+                        </>
+                      ) : topicId === 'labor_market' ? (
+                        <>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-violet-300 tabular-nums">
+                            {r.summary
+                              ? formatMetricValue('unr', getDisplayedMetric2025(r.summary, 'unr'))
+                              : '–'}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-emerald-300 tabular-nums">
+                            {r.summary
+                              ? formatMetricValue('cpidr', getDisplayedMetric2025(r.summary, 'cpidr'))
+                              : '–'}
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-orange-300 tabular-nums">
+                            {r.summary
+                              ? formatMetricValue('cpi', getDisplayedMetric2025(r.summary, 'cpi'))
+                              : '–'}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-mono text-xs text-pink-300 tabular-nums">
+                            {r.summary
+                              ? formatMetricValue('core', getDisplayedMetric2025(r.summary, 'core'))
+                              : '–'}
+                          </td>
+                        </>
+                      )}
                     </tr>
                   );
                 })}
