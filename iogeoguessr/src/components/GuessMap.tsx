@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Check, Crosshair, Maximize2, Minimize2, Pin, PinOff } from 'lucide-react';
 import { Coordinates } from '../utils/geo';
+import { addDanishMapTileLayer, DANISH_ZOOM_CONTROL_OPTIONS } from '../utils/mapTiles';
 
 interface GuessMapProps {
   selectedGuess: Coordinates | null;
@@ -57,12 +58,9 @@ export function GuessMap({
       zoomControl: false,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 18,
-    }).addTo(map);
+    addDanishMapTileLayer(map);
 
-    L.control.zoom({ position: 'topleft' }).addTo(map);
+    L.control.zoom({ position: 'topleft', ...DANISH_ZOOM_CONTROL_OPTIONS }).addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
       const wrapped = e.latlng.wrap();

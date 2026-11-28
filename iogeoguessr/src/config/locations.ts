@@ -21,6 +21,10 @@ import {
   isFixedOrEuroRegime,
   NON_EUROPE_COUNTRIES,
 } from '../data/oecdTranslations';
+import {
+  COUNTRY_STREET_VIEW_SPOTS,
+  CountryStreetViewSpot,
+} from '../data/countryStreetViewSpots';
 
 export interface GameLocation {
   id: string;
@@ -94,13 +98,39 @@ export const THEME_PACKS: ThemePack[] = [
   },
 ];
 
-function buildStreetViewUrl(
+export function buildStreetViewUrl(
   panoId: string,
   lat: number,
   lng: number,
   heading = 0
 ): string {
   return `https://www.google.com/maps/embed?pb=!4v1700000000000!6m8!1m7!1s${panoId}!2m2!1d${lat.toFixed(6)}!2d${lng.toFixed(6)}!3f${heading}!4f0!5f0.7820865974627469`;
+}
+
+export function getSpotsForCountry(countryCode: string): CountryStreetViewSpot[] {
+  return COUNTRY_STREET_VIEW_SPOTS[countryCode] ?? [];
+}
+
+/**
+ * Returnerer en kopi af lokationen med et specifikt verificeret Street View-punkt for landet.
+ * Hvis læreren manuelt har udskiftet Street View-URL'en på lokationen, bevares lærerens egen URL.
+ */
+export function applySpotToLocation(loc: GameLocation, spotIndex: number): GameLocation {
+  const defaultLoc = LOCATIONS.find((item) => item.id === loc.id);
+  if (defaultLoc && loc.streetViewEmbedUrl !== defaultLoc.streetViewEmbedUrl) {
+    return loc;
+  }
+  const spots = getSpotsForCountry(loc.countryCode);
+  if (spots.length === 0) return loc;
+  const normalizedIdx = ((Math.trunc(spotIndex) % spots.length) + spots.length) % spots.length;
+  const spot = spots[normalizedIdx];
+  return {
+    ...loc,
+    areaLabel: spot.areaLabel,
+    lat: spot.lat,
+    lng: spot.lng,
+    streetViewEmbedUrl: buildStreetViewUrl(spot.panoId, spot.lat, spot.lng, spot.heading),
+  };
 }
 
 export const LOCATIONS: GameLocation[] = [

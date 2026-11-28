@@ -58,6 +58,14 @@ export function seededShuffle<T>(items: T[], seed?: string): T[] {
   return copy;
 }
 
+/**
+ * Vælger et deterministisk indeks i intervallet [0, maxExclusive - 1] ud fra en tekst-seed.
+ */
+export function pickDeterministicIndex(seed: string, maxExclusive: number): number {
+  if (maxExclusive <= 1) return 0;
+  return hashStringToUint32(seed.trim().toUpperCase()) % maxExclusive;
+}
+
 export function generateRandomSeed(length = 4): string {
   let out = '';
   for (let i = 0; i < length; i += 1) {

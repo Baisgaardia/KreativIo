@@ -41,7 +41,9 @@ export interface PublicRoomSnapshot {
   roundIndex: number;
   totalRounds: number;
   locationIds: string[];
+  spotIndices: number[];
   currentLocationId: string | null;
+  currentSpotIndex: number | null;
   timerSeconds: number;
   roundStartedAt: number | null;
   roundEndsAt: number | null;

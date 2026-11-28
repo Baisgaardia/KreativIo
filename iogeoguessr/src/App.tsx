@@ -13,7 +13,9 @@ import {
 } from 'lucide-react';
 import type { PublicRoomSnapshot } from '../shared/roomTypes';
 import {
+  applySpotToLocation,
   GameLocation,
+  getSpotsForCountry,
   LOCATIONS,
   THEME_PACKS,
   ThemePackId,
@@ -39,6 +41,7 @@ import {
 import {
   decodeClassCode,
   encodeClassCode,
+  pickDeterministicIndex,
   readClassCodeFromUrl,
   seededShuffle,
 } from './utils/gameCode';
@@ -97,6 +100,7 @@ export default function App() {
   const [sessionLocations, setSessionLocations] = useState<GameLocation[]>([]);
   const [currentRoundIndex, setCurrentRoundIndex] = useState<number>(0);
   const [results, setResults] = useState<RoundResultRecord[]>([]);
+  const lastSpotIndexByCountryRef = useRef<Record<string, number>>({});
 
   // Lærerrum (vært + elev) – tokens holdes kun i hukommelsen (ikke localStorage)
   const [hostSession, setHostSession] = useState<HostSession | null>(null);
@@ -106,10 +110,13 @@ export default function App() {
   const [roomActionError, setRoomActionError] = useState<string | null>(null);
   const [roomNowMs, setRoomNowMs] = useState<number>(() => Date.now());
   const [roomSubmittedRound, setRoomSubmittedRound] = useState<number | null>(null);
+  const [roomTimedOutRound, setRoomTimedOutRound] = useState<number | null>(null);
   const [roomSubmittingGuess, setRoomSubmittingGuess] = useState<boolean>(false);
   const [roomSummariesByCode, setRoomSummariesByCode] = useState<
     Record<string, CountryEconomicSummary>
   >({});
+  const serverClockOffsetRef = useRef<number>(0);
+  const autoLockedRoundRef = useRef<number>(-1);
 
   // Aktiv rundes UI-tilstand (bruges både i solo og i elev-rum)
   const [selectedGuess, setSelectedGuess] = useState<Coordinates | null>(null);
@@ -165,8 +172,10 @@ export default function App() {
   // Aktiv lokation (solo eller elev-rum)
   const roomLocation: GameLocation | null = useMemo(() => {
     if (phase !== 'roomPlayer' || !roomSnapshot?.currentLocationId) return null;
-    return locationsById.get(roomSnapshot.currentLocationId) ?? null;
-  }, [phase, roomSnapshot?.currentLocationId, locationsById]);
+    const baseLoc = locationsById.get(roomSnapshot.currentLocationId);
+    if (!baseLoc) return null;
+    return applySpotToLocation(baseLoc, roomSnapshot.currentSpotIndex ?? 0);
+  }, [phase, roomSnapshot?.currentLocationId, roomSnapshot?.currentSpotIndex, locationsById]);
 
   const currentLocation: GameLocation | null =
     phase === 'roomPlayer' ? roomLocation : (sessionLocations[currentRoundIndex] ?? null);
@@ -186,10 +195,12 @@ export default function App() {
   useEffect(() => {
     if (phase !== 'roomPlayer' || !roomSnapshot) {
       lastRoomRoundRef.current = -1;
+      autoLockedRoundRef.current = -1;
       return;
     }
     if (roomSnapshot.phase === 'playing' && roomSnapshot.roundIndex !== lastRoomRoundRef.current) {
       lastRoomRoundRef.current = roomSnapshot.roundIndex;
+      autoLockedRoundRef.current = -1;
       const alreadyUnlocked = Boolean(roomSnapshot.me?.currentRoundUnlocked);
       const alreadySubmitted = Boolean(roomSnapshot.me?.currentRoundSubmitted);
       setSelectedGuess(null);
@@ -200,6 +211,7 @@ export default function App() {
       setStageViewMode('streetview');
       setIsEconomyPanelOpen(true);
       setRoomSubmittedRound(alreadySubmitted ? roomSnapshot.roundIndex : null);
+      setRoomTimedOutRound(null);
     }
   }, [phase, roomSnapshot]);
 
@@ -283,6 +295,17 @@ export default function App() {
           playerSession.playerToken
         );
         if (!cancelled) {
+          if (!snap.me) {
+            setInitialRoomCode(playerSession.roomCode);
+            setPlayerSession(null);
+            setRoomSnapshot(null);
+            setRoomSubmittedRound(null);
+            setRoomActionError(
+              'Du blev fjernet fra rummet af læreren. Du kan deltage igen med rumkoden nedenfor.'
+            );
+            setPhase('start');
+            return;
+          }
           setRoomSnapshot(snap);
           setRoomActionError(null);
         }
@@ -302,21 +325,34 @@ export default function App() {
     };
   }, [phase, playerSession]);
 
+  // Opdater server-tidsforskydning ved hver frisk snapshot fra serveren
+  useEffect(() => {
+    if (roomSnapshot?.serverNow) {
+      serverClockOffsetRef.current = roomSnapshot.serverNow - Date.now();
+    }
+  }, [roomSnapshot?.serverNow]);
+
   // Tikkende ur for elev i rum med timer
   useEffect(() => {
     if (phase !== 'roomPlayer' || roomSnapshot?.phase !== 'playing' || !roomSnapshot.roundEndsAt) {
       return;
     }
     setRoomNowMs(Date.now());
-    const id = window.setInterval(() => setRoomNowMs(Date.now()), 500);
+    const id = window.setInterval(() => setRoomNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
   }, [phase, roomSnapshot?.phase, roomSnapshot?.roundEndsAt]);
 
   const roomRemainingSeconds = useMemo(() => {
     if (phase !== 'roomPlayer' || !roomSnapshot?.roundEndsAt) return null;
-    const offset = roomSnapshot.serverNow - roomNowMs;
-    return Math.max(0, Math.ceil((roomSnapshot.roundEndsAt - (roomNowMs + offset)) / 1000));
-  }, [phase, roomSnapshot?.roundEndsAt, roomSnapshot?.serverNow, roomNowMs]);
+    const estimatedServerNow = roomNowMs + serverClockOffsetRef.current;
+    return Math.max(0, Math.ceil((roomSnapshot.roundEndsAt - estimatedServerNow) / 1000));
+  }, [phase, roomSnapshot?.roundEndsAt, roomNowMs]);
+
+  const isRoomTimerExpired =
+    phase === 'roomPlayer' &&
+    roomSnapshot?.phase === 'playing' &&
+    roomRemainingSeconds !== null &&
+    roomRemainingSeconds <= 0;
 
   const currentChallenge = useMemo(
     () => buildEconomicChallenge(currentSummary, activeRoundIndex),
@@ -366,11 +402,49 @@ export default function App() {
     ]
   );
 
-  // Ref til sikker auto-afslutning ved solo-timer
+  // Ref til sikker auto-afslutning ved timer (både solo og lærerrum)
   const finishSoloRoundRef = useRef(finishSoloRound);
   finishSoloRoundRef.current = finishSoloRound;
   const selectedGuessRef = useRef(selectedGuess);
   selectedGuessRef.current = selectedGuess;
+  const unlockedHintsRef = useRef(unlockedHints);
+  unlockedHintsRef.current = unlockedHints;
+
+  // Lærerrum: lås automatisk elevens nuværende placering (eller intet gæt), når timeren udløber
+  useEffect(() => {
+    if (!isRoomTimerExpired || !playerSession || !roomSnapshot) return;
+    const roundIdx = roomSnapshot.roundIndex;
+    if (
+      autoLockedRoundRef.current === roundIdx ||
+      roomSubmittedRound === roundIdx ||
+      Boolean(roomSnapshot.me?.currentRoundSubmitted)
+    ) {
+      return;
+    }
+
+    autoLockedRoundRef.current = roundIdx;
+    setRoomTimedOutRound(roundIdx);
+    setRoomSubmittingGuess(true);
+
+    void playerSubmitGuess({
+      roomCode: playerSession.roomCode,
+      playerId: playerSession.playerId,
+      playerToken: playerSession.playerToken,
+      roundIndex: roundIdx,
+      guess: selectedGuessRef.current,
+      hintsUsedCount: unlockedHintsRef.current.length,
+    })
+      .then((snap) => {
+        setRoomSnapshot(snap);
+        setRoomSubmittedRound(roundIdx);
+      })
+      .catch(() => {
+        setRoomSubmittedRound(roundIdx);
+      })
+      .finally(() => {
+        setRoomSubmittingGuess(false);
+      });
+  }, [isRoomTimerExpired, playerSession, roomSnapshot, roomSubmittedRound]);
 
   // Solo nedtællingstimer
   useEffect(() => {
@@ -507,7 +581,24 @@ export default function App() {
     if (pool.length === 0) return;
 
     const count = Math.min(roundCount, pool.length);
-    const ordered = seededShuffle(pool, activeClassCode || undefined).slice(0, count);
+    const ordered = seededShuffle(pool, activeClassCode || undefined)
+      .slice(0, count)
+      .map((loc) => {
+        const spotCount = getSpotsForCountry(loc.countryCode).length;
+        if (spotCount <= 1) return loc;
+        let spotIndex: number;
+        if (activeClassCode) {
+          spotIndex = pickDeterministicIndex(`${activeClassCode}:${loc.countryCode}`, spotCount);
+        } else {
+          const prevIdx = lastSpotIndexByCountryRef.current[loc.countryCode];
+          spotIndex = Math.floor(Math.random() * spotCount);
+          if (prevIdx !== undefined && spotIndex === prevIdx) {
+            spotIndex = (spotIndex + 1 + Math.floor(Math.random() * (spotCount - 1))) % spotCount;
+          }
+          lastSpotIndexByCountryRef.current[loc.countryCode] = spotIndex;
+        }
+        return applySpotToLocation(loc, spotIndex);
+      });
 
     setSessionLocations(ordered);
     setCurrentRoundIndex(0);
@@ -630,12 +721,14 @@ export default function App() {
     setRoomSnapshot(null);
     setRoomActionError(null);
     setRoomSubmittedRound(null);
+    setRoomTimedOutRound(null);
     setPhase('start');
   }, []);
 
   // Elev + Solo: lås Street View op via IØ-analyse
   const handleAnalysisUnlocked = useCallback(
     (attemptsUsed: number, pointsEarned: number) => {
+      if (isRoomTimerExpired) return;
       setAnalysisAttempts(attemptsUsed);
       setAnalysisScore(pointsEarned);
       setIsStreetViewUnlocked(true);
@@ -654,12 +747,13 @@ export default function App() {
           });
       }
     },
-    [phase, playerSession, roomSnapshot]
+    [isRoomTimerExpired, phase, playerSession, roomSnapshot]
   );
 
   // Elev + Solo: lås gæt på kortet
   const handleLockGuess = useCallback(() => {
     if (!selectedGuess) return;
+    if (isRoomTimerExpired) return;
 
     if (phase === 'roomPlayer' && playerSession && roomSnapshot) {
       setRoomSubmittingGuess(true);
@@ -676,9 +770,20 @@ export default function App() {
           setRoomSubmittedRound(roomSnapshot.roundIndex);
         })
         .catch((err: unknown) => {
-          setRoomActionError(
-            err instanceof Error ? err.message : 'Kunne ikke sende dit gæt. Prøv igen.'
-          );
+          const msg =
+            err instanceof Error ? err.message : 'Kunne ikke sende dit gæt. Prøv igen.';
+          if (msg.includes('ikke længere tilmeldt')) {
+            setInitialRoomCode(playerSession.roomCode);
+            setPlayerSession(null);
+            setRoomSnapshot(null);
+            setRoomSubmittedRound(null);
+            setRoomActionError(
+              'Du blev fjernet fra rummet af læreren. Du kan deltage igen med rumkoden nedenfor.'
+            );
+            setPhase('start');
+            return;
+          }
+          setRoomActionError(msg);
         })
         .finally(() => {
           setRoomSubmittingGuess(false);
@@ -687,7 +792,15 @@ export default function App() {
     }
 
     finishSoloRound(selectedGuess, false);
-  }, [selectedGuess, phase, playerSession, roomSnapshot, unlockedHints.length, finishSoloRound]);
+  }, [
+    selectedGuess,
+    isRoomTimerExpired,
+    phase,
+    playerSession,
+    roomSnapshot,
+    unlockedHints.length,
+    finishSoloRound,
+  ]);
 
   const handleUnlockHint = useCallback((hintId: HintGroupId) => {
     setUnlockedHints((prev) => (prev.includes(hintId) ? prev : [...prev, hintId]));
@@ -840,8 +953,9 @@ export default function App() {
       const myRounds = roomSnapshot.me?.rounds ?? [];
       const endRecords: RoundResultRecord[] = roomSnapshot.locationIds
         .map((locId, idx): RoundResultRecord | null => {
-          const loc = locationsById.get(locId);
-          if (!loc) return null;
+          const baseLoc = locationsById.get(locId);
+          if (!baseLoc) return null;
+          const loc = applySpotToLocation(baseLoc, roomSnapshot.spotIndices?.[idx] ?? 0);
           const r = myRounds.find((item) => item.roundIndex === idx);
           return {
             roundNumber: idx + 1,
@@ -888,7 +1002,17 @@ export default function App() {
   const hasSubmittedCurrentRoomRound =
     isRoomPlayer &&
     (roomSubmittedRound === roomSnapshot.roundIndex ||
-      Boolean(roomSnapshot.me?.currentRoundSubmitted));
+      Boolean(roomSnapshot.me?.currentRoundSubmitted) ||
+      isRoomTimerExpired);
+
+  const didRoomRoundAutoLock =
+    isRoomPlayer &&
+    (roomTimedOutRound === roomSnapshot.roundIndex ||
+      (isRoomTimerExpired && !roomSnapshot.me?.currentRoundSubmitted));
+
+  const lockedGuessExists = Boolean(
+    (isRoomPlayer ? roomSnapshot.me?.currentRoundResult?.guess : null) ?? selectedGuess
+  );
 
   const activeTimerSeconds = isRoomPlayer
     ? roomRemainingSeconds
@@ -1074,18 +1198,39 @@ export default function App() {
           )}
 
           {hasSubmittedCurrentRoomRound ? (
-            /* Elev har låst sit gæt – venter på at læreren afslutter runden */
+            /* Elev har låst sit gæt (eller timeren udløb og låste automatisk) – venter på læreren */
             <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#090D16]/70 px-4 pt-[56px] backdrop-blur-md">
-              <div className="w-full max-w-md rounded-2xl border border-emerald-500/35 bg-[#101829] p-7 text-center shadow-2xl">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-400">
-                  <CheckCircle2 className="h-6 w-6" />
+              <div
+                className={`w-full max-w-md rounded-2xl border bg-[#101829] p-7 text-center shadow-2xl ${
+                  didRoomRoundAutoLock ? 'border-amber-500/40' : 'border-emerald-500/35'
+                }`}
+              >
+                <div
+                  className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${
+                    didRoomRoundAutoLock
+                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                  }`}
+                >
+                  {didRoomRoundAutoLock ? (
+                    <Clock className="h-6 w-6" />
+                  ) : (
+                    <CheckCircle2 className="h-6 w-6" />
+                  )}
                 </div>
                 <h2 className="mt-4 text-xl font-extrabold text-white">
-                  Dit gæt er låst!
+                  {didRoomRoundAutoLock
+                    ? lockedGuessExists
+                      ? 'Tiden er udløbet – dit gæt er låst!'
+                      : 'Tiden er udløbet!'
+                    : 'Dit gæt er låst!'}
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                  Venter på at resten af klassen bliver færdig, og at din lærer viser facit og
-                  live scoreboard på tavlen.
+                  {didRoomRoundAutoLock
+                    ? lockedGuessExists
+                      ? 'Din placering på kortet blev automatisk låst, da tiden løb ud. Venter på at din lærer viser facit og live scoreboard på tavlen.'
+                      : 'Du nåede ikke at sætte en nål på kortet, inden tiden løb ud. Venter på at din lærer viser facit og live scoreboard på tavlen.'
+                    : 'Venter på at resten af klassen bliver færdig, og at din lærer viser facit og live scoreboard på tavlen.'}
                 </p>
                 {isRoomPlayer && (
                   <div className="mt-5 flex items-center justify-center gap-2 rounded-xl border border-slate-800 bg-[#090D16] px-4 py-2.5 font-mono text-xs text-slate-300 tabular-nums">

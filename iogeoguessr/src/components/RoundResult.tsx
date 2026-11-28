@@ -32,6 +32,7 @@ import {
   OECD_SOURCE_CITATION,
 } from '../data/oecdTranslations';
 import { Coordinates, formatDistanceKm, formatPoints } from '../utils/geo';
+import { addDanishMapTileLayer, DANISH_ZOOM_CONTROL_OPTIONS } from '../utils/mapTiles';
 import {
   buildFactualEconomicSummary,
   CountryEconomicSummary,
@@ -138,14 +139,12 @@ export function RoundResult({
     if (!mapContainerRef.current) return;
 
     const map = L.map(mapContainerRef.current, {
-      zoomControl: true,
+      zoomControl: false,
       worldCopyJump: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 18,
-    }).addTo(map);
+    addDanishMapTileLayer(map);
+    L.control.zoom({ position: 'topleft', ...DANISH_ZOOM_CONTROL_OPTIONS }).addTo(map);
 
     const actualLatLng: L.LatLngExpression = [
       result.location.lat,

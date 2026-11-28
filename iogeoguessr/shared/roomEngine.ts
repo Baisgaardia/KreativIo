@@ -1,5 +1,9 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { LOCATIONS } from '../src/config/locations';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import {
+  applySpotToLocation,
+  getSpotsForCountry,
+  LOCATIONS,
+} from '../src/config/locations';
 import { calculateHaversineDistanceKm, calculateRoundScore } from '../src/utils/geo';
 import {
   getAnalysisPointsForAttempt,
@@ -26,6 +30,7 @@ interface StoredRoomState {
   phase: RoomPhase;
   roundIndex: number;
   locationIds: string[];
+  spotIndices?: number[];
   timerSeconds: number;
   roundStartedAt: number | null;
   roundEndsAt: number | null;
@@ -54,6 +59,7 @@ const PLAYER_ID_REGEX = /^[a-f0-9]{16,32}$/;
 const ALLOWED_TIMERS = new Set([0, 60, 90, 120, 180, 240, 300]);
 const MAX_PLAYERS_PER_ROOM = 80;
 const ROOM_TTL_MS = 12 * 60 * 60 * 1000;
+const AUTO_LOCK_GRACE_MS = 3500;
 
 export class MemoryRoomStore implements RoomStore {
   private map = new Map<string, { data: string; updatedAt: number }>();
@@ -250,6 +256,8 @@ async function buildSnapshot(
     me = found ? summarizePlayer(found, room, true, true) : null;
   }
 
+  const spotIndices = room.locationIds.map((_, idx) => room.spotIndices?.[idx] ?? 0);
+
   return {
     roomCode: room.roomCode,
     packName: room.packName,
@@ -257,8 +265,11 @@ async function buildSnapshot(
     roundIndex: room.roundIndex,
     totalRounds: room.locationIds.length,
     locationIds: room.locationIds,
+    spotIndices,
     currentLocationId:
       room.phase === 'lobby' ? null : (room.locationIds[room.roundIndex] ?? null),
+    currentSpotIndex:
+      room.phase === 'lobby' ? null : (spotIndices[room.roundIndex] ?? 0),
     timerSeconds: room.timerSeconds,
     roundStartedAt: room.roundStartedAt,
     roundEndsAt: room.roundEndsAt,
@@ -299,16 +310,22 @@ export async function handleRoomRequest(params: {
     }
 
     let verifiedPlayerId: string | null = null;
+    let requestedPlayerNotFound = false;
     if (query.playerId && PLAYER_ID_REGEX.test(query.playerId) && token) {
       const player = await store.getJson<StoredPlayerState>(
         playerKey(roomCode, query.playerId)
       );
       if (player && safeTokenEquals(token, player.playerToken)) {
         verifiedPlayerId = player.playerId;
+      } else if (!player) {
+        requestedPlayerNotFound = true;
       }
     }
 
     const snapshot = await buildSnapshot(store, room, 'player', verifiedPlayerId);
+    if (requestedPlayerNotFound) {
+      snapshot.me = null;
+    }
     return { status: 200, body: { snapshot } };
   }
 
@@ -358,6 +375,12 @@ export async function handleRoomRequest(params: {
       return { status: 503, body: { error: 'Kunne ikke oprette en ledig rumkode. Prøv igen.' } };
     }
 
+    const spotIndices = validIds.map((id) => {
+      const loc = LOCATION_BY_ID.get(id);
+      const count = loc ? getSpotsForCountry(loc.countryCode).length : 0;
+      return count > 1 ? randomInt(count) : 0;
+    });
+
     const hostToken = generateToken();
     const now = Date.now();
     const room: StoredRoomState = {
@@ -367,6 +390,7 @@ export async function handleRoomRequest(params: {
       phase: 'lobby',
       roundIndex: 0,
       locationIds: validIds,
+      spotIndices,
       timerSeconds,
       roundStartedAt: null,
       roundEndsAt: null,
@@ -564,6 +588,10 @@ export async function handleRoomRequest(params: {
     const rKey = String(roundIndex);
 
     if (action === 'player_unlock_analysis') {
+      if (room.roundEndsAt !== null && Date.now() > room.roundEndsAt + 1500) {
+        const snapshot = await buildSnapshot(store, room, 'player', playerId);
+        return { status: 200, body: { snapshot, stale: true } };
+      }
       // Idempotent: overskriv ikke hvis allerede låst op i denne runde
       if (!player.unlockedRounds[rKey]) {
         const rawAttempts =
@@ -587,13 +615,20 @@ export async function handleRoomRequest(params: {
       // Idempotent: hvis spilleren allerede har låst sit gæt, returnér nuværende status
       if (!player.rounds[rKey]) {
         const locationId = room.locationIds[roundIndex];
-        const location = LOCATION_BY_ID.get(locationId);
-        if (!location) {
+        const baseLocation = LOCATION_BY_ID.get(locationId);
+        if (!baseLocation) {
           return { status: 500, body: { error: 'Lokation ikke fundet for runden.' } };
         }
+        const location = applySpotToLocation(
+          baseLocation,
+          room.spotIndices?.[roundIndex] ?? 0
+        );
+
+        const isPastGraceDeadline =
+          room.roundEndsAt !== null && Date.now() > room.roundEndsAt + AUTO_LOCK_GRACE_MS;
 
         let validatedGuess: { lat: number; lng: number } | null = null;
-        if (payload.guess && typeof payload.guess === 'object') {
+        if (!isPastGraceDeadline && payload.guess && typeof payload.guess === 'object') {
           const g = payload.guess as Record<string, unknown>;
           if (
             typeof g.lat === 'number' &&

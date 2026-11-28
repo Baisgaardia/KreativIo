@@ -21,15 +21,16 @@ import {
   Trophy,
   Unlock,
   Users,
-  X,
+  UserX,
 } from 'lucide-react';
 import type { PublicRoomSnapshot } from '../../shared/roomTypes';
-import type { GameLocation } from '../config/locations';
+import { applySpotToLocation, type GameLocation } from '../config/locations';
 import {
   getCountryNameDa,
   getCurrencyRegimeLabel,
 } from '../data/oecdTranslations';
 import { formatDistanceKm, formatPoints } from '../utils/geo';
+import { addDanishMapTileLayer, DANISH_ZOOM_CONTROL_OPTIONS } from '../utils/mapTiles';
 import {
   buildFactualEconomicSummary,
   CountryEconomicSummary,
@@ -153,6 +154,11 @@ export function HostRoomView({
   const [showNamesOnMap, setShowNamesOnMap] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [revealedSummary, setRevealedSummary] = useState<CountryEconomicSummary | null>(null);
+  const serverClockOffsetRef = useRef<number>(0);
+
+  useEffect(() => {
+    serverClockOffsetRef.current = snapshot.serverNow - Date.now();
+  }, [snapshot.serverNow]);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -164,9 +170,12 @@ export function HostRoomView({
     return () => window.clearInterval(id);
   }, [snapshot.phase, snapshot.roundEndsAt]);
 
-  const currentLocation: GameLocation | null = snapshot.currentLocationId
-    ? (locationsById.get(snapshot.currentLocationId) ?? null)
-    : null;
+  const currentLocation: GameLocation | null = useMemo(() => {
+    if (!snapshot.currentLocationId) return null;
+    const baseLoc = locationsById.get(snapshot.currentLocationId);
+    if (!baseLoc) return null;
+    return applySpotToLocation(baseLoc, snapshot.currentSpotIndex ?? 0);
+  }, [snapshot.currentLocationId, snapshot.currentSpotIndex, locationsById]);
 
   // Hent faktiske OECD-tal for landet i reveal-fasen til storskærmen
   useEffect(() => {
@@ -194,14 +203,12 @@ export function HostRoomView({
     }
 
     const map = L.map(mapContainerRef.current, {
-      zoomControl: true,
+      zoomControl: false,
       worldCopyJump: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 18,
-    }).addTo(map);
+    addDanishMapTileLayer(map);
+    L.control.zoom({ position: 'topleft', ...DANISH_ZOOM_CONTROL_OPTIONS }).addTo(map);
 
     const countryName = getCountryNameDa(currentLocation.countryCode);
     const targetLatLng: L.LatLngExpression = [currentLocation.lat, currentLocation.lng];
@@ -256,10 +263,10 @@ export function HostRoomView({
 
   const remainingSeconds = useMemo(() => {
     if (!snapshot.roundEndsAt) return null;
-    const serverOffset = snapshot.serverNow - nowMs;
-    const remaining = Math.ceil((snapshot.roundEndsAt - (nowMs + serverOffset)) / 1000);
+    const estimatedServerNow = nowMs + serverClockOffsetRef.current;
+    const remaining = Math.ceil((snapshot.roundEndsAt - estimatedServerNow) / 1000);
     return Math.max(0, remaining);
-  }, [snapshot.roundEndsAt, snapshot.serverNow, nowMs]);
+  }, [snapshot.roundEndsAt, nowMs]);
 
   const handleCopy = async (type: 'code' | 'link' | 'results') => {
     let text = snapshot.roomCode;
@@ -506,11 +513,13 @@ export function HostRoomView({
                     </div>
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => onKickPlayer(player.playerId)}
-                      title={`Fjern ${player.name}`}
-                      className="text-slate-600 opacity-0 transition hover:text-rose-400 group-hover:opacity-100"
+                      title={`Fjern ${player.name} fra rummet`}
+                      aria-label={`Fjern ${player.name} fra rummet`}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-400 disabled:opacity-40"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <UserX className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 ))}
@@ -593,9 +602,14 @@ export function HostRoomView({
 
             {/* Live elevstatus-oversigt */}
             <div className="mt-6">
-              <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Status i klassen
-              </p>
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Status i klassen
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Klik på fjern-ikonet for at sparke en inaktiv/afbrudt elev ud
+                </p>
+              </div>
               <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
                 {snapshot.players.map((p) => {
                   const statusLabel = p.currentRoundSubmitted
@@ -615,17 +629,29 @@ export function HostRoomView({
                       }`}
                     >
                       <span className="truncate font-semibold text-white">{p.name}</span>
-                      <span
-                        className={`shrink-0 font-mono text-[11px] font-semibold ${
-                          p.currentRoundSubmitted
-                            ? 'text-emerald-300'
-                            : p.currentRoundUnlocked
-                              ? 'text-sky-300'
-                              : 'text-slate-500'
-                        }`}
-                      >
-                        {statusLabel}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span
+                          className={`font-mono text-[11px] font-semibold ${
+                            p.currentRoundSubmitted
+                              ? 'text-emerald-300'
+                              : p.currentRoundUnlocked
+                                ? 'text-sky-300'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onKickPlayer(p.playerId)}
+                          title={`Fjern ${p.name} fra rummet`}
+                          aria-label={`Fjern ${p.name} fra rummet`}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-400 disabled:opacity-40"
+                        >
+                          <UserX className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -786,13 +812,25 @@ export function HostRoomView({
                         </div>
                       </div>
 
-                      <div className="shrink-0 text-right">
-                        <p className="font-mono text-base font-extrabold text-white tabular-nums">
-                          {formatPoints(p.totalScore)}
-                        </p>
-                        <p className="font-mono text-[11px] font-semibold text-emerald-400 tabular-nums">
-                          +{formatPoints(roundRes?.score ?? 0)} i runden
-                        </p>
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        <div className="text-right">
+                          <p className="font-mono text-base font-extrabold text-white tabular-nums">
+                            {formatPoints(p.totalScore)}
+                          </p>
+                          <p className="font-mono text-[11px] font-semibold text-emerald-400 tabular-nums">
+                            +{formatPoints(roundRes?.score ?? 0)} i runden
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onKickPlayer(p.playerId)}
+                          title={`Fjern ${p.name} fra rummet`}
+                          aria-label={`Fjern ${p.name} fra rummet`}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-400 disabled:opacity-40"
+                        >
+                          <UserX className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
                   );

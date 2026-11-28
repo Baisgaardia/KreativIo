@@ -726,7 +726,7 @@ export function StartScreen({
       {/* Footer */}
       <footer className="relative z-10 mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-6 py-4 text-[11px] text-slate-500">
         <span>Datakilde: {OECD_SOURCE_CITATION} (36 komplette OECD-lande)</span>
-        <span>Kortdata: OpenStreetMap via Leaflet · Street View: Google Maps embed</span>
+        <span>Kortdata: Google Maps (dansk) via Leaflet · Street View: Google Maps embed</span>
       </footer>
 
       {/* Lærer-modal med live Street View-tjekker + Aktiv/Fra-knap pr. land */}
